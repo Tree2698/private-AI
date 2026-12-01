@@ -36,6 +36,7 @@ final class ChatSubmission
         $db=Db::conn();$db->exec('BEGIN IMMEDIATE');$registered=false;
         try {
             $repo->ensure($chatId);
+            if (AccountStorage::busy($chatId)) throw new ApiException('此会话正在生成，请等待完成或先停止。',409);
             $files=$repo->attachmentsFor($chatId,$ids,true);
             $messageId=$repo->addMessage($chatId,'user',$text);
             $repo->attachToMessage($messageId,$files);

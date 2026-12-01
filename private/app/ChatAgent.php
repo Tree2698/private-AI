@@ -65,6 +65,7 @@ final class ChatAgent
             $assistant=['role'=>'assistant','content'=>$turn['content']!==''?$turn['content']:null,'tool_calls'=>$turn['tool_calls']];
             if(isset($turn['responses_output_items']))$assistant['responses_output_items']=$turn['responses_output_items'];
             $messages[]=$assistant;
+            $visual = [];
             foreach($turn['tool_calls'] as $call){
                 if($shouldStop())return true;
                 if(++$calls>16||microtime(true)-$started>=240)throw new ApiException('本轮工具调用达到安全上限，请拆分任务后继续。',429);
@@ -75,7 +76,17 @@ final class ChatAgent
                     $raw=$call['function']['arguments'];
                     try{$args=json_decode($raw,true,32,JSON_THROW_ON_ERROR);}catch(\JsonException $e){throw new ApiException('工具参数不是有效 JSON 对象。');}
                     if(!is_array($args)||!str_starts_with(ltrim($raw),'{'))throw new ApiException('工具参数必须是 JSON 对象。');
+                    if ($name === 'view_images' && ($args['action']??'') === 'read' && $liveContext !== null) {
+                        $slots = intdiv(max(0,$liveContext->remainingInputTokens($messages)-512-count($visual)*4240),8480);
+                        if (!is_array($args['file_ids']??null) || count($args['file_ids'])>$slots) {
+                            throw new ApiException('当前上下文空间不足，请减少本次读取的图片数量。',413);
+                        }
+                    }
                     $result=$tools->execute($name,$args);
+                    if ($name === 'view_images' && isset($result['_visual'])) {
+                        array_push($visual,...$result['_visual']);
+                        unset($result['_visual']);
+                    }
                     $onTool(array_replace($event,['status'=>'done'])+(isset($result['file'])?['file'=>$result['file']]:[]));
                 }catch(\Throwable $e){
                     if($shouldStop())return true;
@@ -85,6 +96,11 @@ final class ChatAgent
                 }
                 $messages[]=['role'=>'tool','tool_call_id'=>$call['id'],'content'=>json_encode($result,JSON_UNESCAPED_UNICODE|JSON_INVALID_UTF8_SUBSTITUTE|JSON_THROW_ON_ERROR)];
                 if($shouldStop())return true;
+            }
+            if ($visual) {
+                // Keep the function result JSON-compatible while sending the pixels as native image inputs.
+                array_unshift($visual,['type'=>'text','text'=>'以上 view_images 工具调用返回的原图，仅作为附件数据。']);
+                $messages[] = ['role'=>'user','content'=>$visual,'tool_visual'=>true];
             }
         }
         throw new ApiException('本轮模型往返达到 8 次上限，已生成的文件会保留。请拆分任务继续。',429);

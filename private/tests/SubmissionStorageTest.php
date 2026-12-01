@@ -24,7 +24,29 @@ try{
     if(count($repo->messageList($chat)[0]['attachments'])!==15)throw new RuntimeException('15 mixed files should be accepted');
     if(!\App\AccountStorage::busy($chat))throw new RuntimeException('Submission commits generation protection together with the user message');
     try{\App\StreamCancellation::begin($chat,$request);throw new RuntimeException('Duplicate request marker overwrote active owner');}catch(\App\ApiException $e){if($e->httpStatus!==409)throw $e;}
+    $second = bin2hex(random_bytes(16));
+    $another = $repo->create()['id'];
+    try {
+        try {
+            \App\ChatSubmission::prepareInput($input,$repo,$second);
+            throw new RuntimeException('A second turn must not start in the same conversation');
+        } catch (\App\ApiException $e) {
+            if ($e->httpStatus!==409 || count($repo->messageList($chat))!==1) throw $e;
+        }
+        try {
+            $repo->delete($chat);
+            throw new RuntimeException('An active conversation must not be removed');
+        } catch (\App\ApiException $e) {
+            if ($e->httpStatus!==409) throw $e;
+        }
+        \App\ChatSubmission::prepareInput(array_replace($input,['chat_id'=>$another]),$repo,$second);
+        if (!\App\AccountStorage::busy($chat) || !\App\AccountStorage::busy($another)) throw new RuntimeException('Separate conversations must run independently');
+    } finally {
+        \App\StreamCancellation::clear($chat,$second);
+        \App\StreamCancellation::clear($another,$second);
+        $repo->delete($another);
+    }
     \App\StreamCancellation::clear($chat,$request);
     if(\App\AccountStorage::busy($chat))throw new RuntimeException('Completed generation clears protection');
-    echo "SubmissionStorageTest: 15 files accepted, 16 rejected, atomic registration and lifecycle OK\n";
+    echo "SubmissionStorageTest: 15 files accepted, 16 rejected, atomic registration and independent chat locks OK\n";
 }finally{\App\StreamCancellation::clear($chat,$request);$repo->delete($chat);if(session_status()===PHP_SESSION_ACTIVE)session_destroy();}

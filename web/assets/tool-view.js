@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const labels={list_files:'查看文件',read_file:'读取文件',search_files:'检索文件',inspect_archive:'读取压缩包',inspect_docx:'查看 Word 结构',list_skills:'查看技能',list_skill_resources:'查看技能资源',read_skill:'读取技能',create_file:'生成文件',create_document:'生成文档',edit_docx:'编辑 Word 文档',create_zip:'打包文件',read_memory:'读取记忆',update_memory:'更新记忆',workspace:'读写工作区'};
+  const labels={list_files:'查看文件',read_file:'读取文件',view_images:'查看图片',search_files:'检索文件',inspect_archive:'读取压缩包',inspect_docx:'查看 Word 结构',list_skills:'查看技能',list_skill_resources:'查看技能资源',read_skill:'读取技能',create_file:'生成文件',create_document:'生成文档',edit_docx:'编辑 Word 文档',create_zip:'打包文件',read_memory:'读取记忆',update_memory:'更新记忆',workspace:'读写工作区'};
   function appendFiles(container,files) {
     for(const file of files||[]) {
       if(!file||typeof file.id!=='string'||!(/^[a-f0-9]{32}$/).test(file.id)||typeof file.filename!=='string')continue;

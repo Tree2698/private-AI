@@ -12,6 +12,21 @@ final class LocalFiles
         foreach((new ArtifactRepository())->forChat($this->chatId) as $f)$files[]=ArtifactRepository::publicFile($f)+['source'=>'generated'];
         return $files;
     }
+    public function listImages(string $query, int $offset): array
+    {
+        $statement = Db::conn()->prepare("SELECT id AS file_id,filename,mime,message_id,size_bytes
+            FROM attachments WHERE chat_id=? AND message_id IS NOT NULL
+            AND mime IN ('image/png','image/jpeg','image/webp','image/gif')
+            AND instr(lower(filename),lower(?))>0
+            ORDER BY message_id DESC,rowid ASC LIMIT 25 OFFSET ?");
+        $statement->bindValue(1,$this->chatId);
+        $statement->bindValue(2,$query);
+        $statement->bindValue(3,$offset,\PDO::PARAM_INT);
+        $statement->execute();
+        $images = $statement->fetchAll();
+        return ['images'=>array_slice($images,0,24),'next_offset'=>count($images)>24?$offset+24:null];
+    }
+
     public function get(string $id): array
     {
         if (!preg_match('/^[a-f0-9]{32}$/D',$id)) throw new ApiException('文件 ID 无效。',404);
@@ -34,6 +49,6 @@ final class LocalFiles
         }
         $length=mb_strlen($text);$part=mb_substr($text,$offset,$limit);$next=$offset+mb_strlen($part);
         return ['file_id'=>$id,'filename'=>$f['filename'],'text'=>$part,'total_chars'=>$length,'next_offset'=>$next<$length?$next:null,
-            'note'=>$f['mime']==='application/pdf'?'PDF 原件会作为原生视觉文件输入；这里仅返回可提取文字。':(str_starts_with($f['mime'],'image/')?'图片通过视觉输入提供，此工具不运行 OCR。':'文本按字符分页；二进制文档返回提取文字。')];
+            'note'=>$f['mime']==='application/pdf'?'PDF 原件会作为原生视觉文件输入；这里仅返回可提取文字。':(str_starts_with($f['mime'],'image/')?'历史图片可用 view_images 查看原图。':'文本按字符分页；二进制文档返回提取文字。')];
     }
 }

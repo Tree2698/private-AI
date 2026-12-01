@@ -121,3 +121,6 @@ body[data-page="chat"]{overflow:hidden}
 .app-layout .sidebar,.app-layout .workspace,.app-layout .conversation,.app-layout .chat-list{min-height:0}
 .app-layout .conversation,.app-layout .chat-list{overscroll-behavior-y:contain}
 .history-retry{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px;color:var(--muted)}
+
+.chat-running{display:inline-block;width:11px;height:11px;margin-right:7px;border:1.5px solid var(--muted);border-top-color:transparent;border-radius:50%;vertical-align:-1px;animation:chat-spin .75s linear infinite}
+@keyframes chat-spin{to{transform:rotate(360deg)}}

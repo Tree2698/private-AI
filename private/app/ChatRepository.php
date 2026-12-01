@@ -44,6 +44,7 @@ final class ChatRepository
         $this->db->exec('BEGIN IMMEDIATE');
         try {
             $this->ensure($chatId);
+            if (AccountStorage::busy($chatId)) throw new ApiException('此会话正在生成，请停止后再删除。',409);
             $staged=ConversationWorkspace::stageRemoval($chatId);
             $stmt = $this->db->prepare('DELETE FROM chats WHERE id=? AND user_id=?');
             $stmt->execute([$chatId,$this->ownerId]);
@@ -141,19 +142,6 @@ final class ChatRepository
         }
         unset($message);
         return $messages;
-    }
-
-    /** Recent uploaded images from previous user turns, including summarized turns. */
-    public function recentImages(string $chatId, int $beforeMessageId): array
-    {
-        $this->ensure($chatId);
-        $stmt = $this->db->prepare("SELECT a.id,a.chat_id,a.message_id,a.filename,a.saved_name,a.mime,a.size_bytes
-            FROM messages m JOIN attachments a ON a.message_id=m.id AND a.chat_id=m.chat_id
-            WHERE m.chat_id=? AND m.id<? AND m.role='user'
-              AND a.mime IN ('image/png','image/jpeg','image/webp','image/gif')
-            ORDER BY m.id DESC,a.rowid ASC LIMIT 12");
-        $stmt->execute([$chatId,$beforeMessageId]);
-        return $stmt->fetchAll();
     }
 
     public function archiveInput(string $chatId, int $messageId): array
