@@ -12,4 +12,6 @@ const progress=w.ToolView.progress(w.document.getElementById('progress'));
 progress.update({id:'call_1',name:'create_document',status:'running'});assert.ok(w.document.getElementById('progress').textContent.includes('生成文档'));
 progress.update({id:'call_1',name:'create_document',status:'done'});assert.equal(w.document.querySelectorAll('.tool-step').length,1);assert.equal(w.document.querySelector('.tool-step').dataset.status,'done');
 progress.update({id:'call_2',name:'run_shell',status:'error',message:'<script>bad</script>'});assert.equal(w.document.querySelector('script'),null);
-console.log('tool-view: 9 checks OK');w.close();
+const history=w.ToolView.history([{id:'call_3',name:'powershell_workspace',status:'done'}]);
+assert.ok(history.textContent.includes('PowerShell 文件处理 (powershell_workspace) · 完成'));
+console.log('tool-view: 10 checks OK');w.close();

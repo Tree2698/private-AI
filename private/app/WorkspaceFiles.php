@@ -24,6 +24,11 @@ final class WorkspaceFiles
         }
         usort($files,static fn($a,$b)=>strcmp($a['filename'],$b['filename']));return ['files'=>$files];
     }
+    public function readForPowerShell(string $filename): string
+    {
+        (new ChatRepository())->ensure($this->chatId);
+        return PowerShellWorkspace::readText($this->path($filename));
+    }
     public function read(string $filename,int $offset=0,int $limit=20000): array
     {
         (new ChatRepository())->ensure($this->chatId);$path=$this->path($filename);

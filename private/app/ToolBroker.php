@@ -52,6 +52,11 @@ final class ToolBroker
             ],['filename']],
             ['create_zip','将本对话已有文件打包成可下载 ZIP。不可使用路径。',['filename'=>$s,'file_ids'=>['type'=>'array','items'=>$s,'maxItems'=>12]],['filename','file_ids']],
         ];
+        if (PowerShellWorkspace::enabled()) {
+            $definitions[] = ['powershell_workspace', '用本机 PowerShell 处理当前对话的 UTF-8 文件（最多 512 KB）。只选一个输入：file_id 指已发送附件或生成文件，workspace_filename 指工作区草稿的单个文件名。text_stats 统计行和字节；csv_stats 统计逗号分隔 CSV 的数据行与列数；format_json 需要 .json 输入和 output_filename，生成可下载的 .json。', [
+                'operation'=>['type'=>'string','enum'=>PowerShellWorkspace::OPERATIONS], 'file_id'=>$s, 'workspace_filename'=>$s, 'output_filename'=>$s,
+            ], ['operation']];
+        }
         if (RagSearch::enabled()) {
             $definitions[] = ['search_files', '按语义搜索本对话内已发送的附件和生成文件。用自然语言描述要查找的内容，可指定 file_id，返回带出处的相关片段。',
                 ['query'=>$s, 'file_id'=>$s, 'top_k'=>['type'=>'integer','minimum'=>1,'maximum'=>8]], ['query']];
@@ -100,6 +105,7 @@ final class ToolBroker
             }
             throw new ApiException('不支持这个工作区操作。');
         }
+        if($name==='powershell_workspace')return $this->powerShell($args);
         if($name==='list_files'){self::keys($args,[]);return ['files'=>$this->files->list()];}
         if($name==='list_skills'){self::keys($args,[]);return ['skills'=>SkillCatalog::list()];}
         if(in_array($name,['read_skill','list_skill_resources'],true)){
@@ -200,6 +206,44 @@ final class ToolBroker
         }
         throw new ApiException('未开放这个工具。',403);
     }
+    private function powerShell(array $args): array
+    {
+        if (!PowerShellWorkspace::enabled()) throw new ApiException('本地 PowerShell 工具未启用。', 403);
+        self::keys($args, ['operation','file_id','workspace_filename','output_filename'], ['operation']);
+        $operation = self::text($args, 'operation', 20);
+        if (!in_array($operation, PowerShellWorkspace::OPERATIONS, true)) throw new ApiException('不支持此 PowerShell 操作。');
+        $hasId = array_key_exists('file_id', $args);
+        if ($hasId === array_key_exists('workspace_filename', $args)) throw new ApiException('请指定一个附件或一个工作区草稿。');
+        $output = null;
+        if ($operation === 'format_json') {
+            $output = self::text($args, 'output_filename', 120);
+            if (ArtifactRepository::validateFilename($output) !== 'json') throw new ApiException('格式化的输出文件名须以 .json 结尾。');
+        } elseif (array_key_exists('output_filename', $args)) {
+            throw new ApiException('统计操作直接返回结果。');
+        }
+        if ($hasId) {
+            $file = $this->files->get(self::text($args, 'file_id', 32), false);
+            $sourceName = $file['filename'];
+        } else {
+            $sourceName = self::text($args, 'workspace_filename', 120);
+        }
+        $ext = strtolower(pathinfo($sourceName, PATHINFO_EXTENSION));
+        if (($operation === 'format_json' && $ext !== 'json') || ($operation === 'csv_stats' && $ext !== 'csv')) {
+            throw new ApiException('源文件扩展名与所选操作不匹配。', 422);
+        }
+        $input = $hasId
+            ? PowerShellWorkspace::readText($file['private_path'])
+            : (new WorkspaceFiles($this->chatId))->readForPowerShell($sourceName);
+        $result = PowerShellWorkspace::run($operation, $input, $this->shouldStop);
+        if ($output === null) return json_decode($result, true, 4, JSON_THROW_ON_ERROR) + ['filename'=>$sourceName];
+        if (($this->shouldStop)()) throw new ApiException('生成已停止。', 409);
+        $artifact = (new ArtifactRepository())->create($this->chatId, $this->requestId, $output, 'application/json',
+            static function (string $path) use ($result): void {
+                if (file_put_contents($path, $result, LOCK_EX) !== strlen($result)) throw new ApiException('文件写入失败。', 500);
+            }, $result, $hasId ? [$file['id']] : []);
+        return ['file'=>$artifact];
+    }
+
     private static function safeDelimited(string $content,string $delimiter): string
     {
         $bom=str_starts_with($content,"\xEF\xBB\xBF");if($bom)$content=substr($content,3);

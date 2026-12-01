@@ -70,6 +70,14 @@ php private/scripts/generation-worker.php 1
 
 生成任务默认等待首个有效模型事件 180 秒。之后每收到正文、推理进展或工具参数，重新计算 120 秒的等待窗口。中转站心跳不延长等待。生成超时时，已经显示的正文会保存到会话。会话内可以展开「工具调用」查看执行记录。
 
+## 启用 PowerShell 7 文件工具
+
+在服务器安装 PowerShell 7，将 `private/config/tools.php` 的 `workspace_powershell` 设置为 `pwsh` 的绝对路径。Windows 可用 `(Get-Command pwsh).Source` 查询路径。确认 `tools_enabled` 为 `true`，并重启生成任务进程。配置留空时不提供该工具。
+
+在会话里发送一个 512 KB 以内的 UTF-8 CSV 或 JSON，就可以让 AI 统计 CSV 的行列、统计文本的行数和字节数，或将 JSON 格式化为新的下载文件。也支持读取同一会话的工作区草稿和生成文件。网页的「工具调用」会显示 PowerShell 的执行状态。单次执行最多 12 秒，可通过停止生成取消。
+
+后端验证账号、会话和文件，再将文件内容传给固定脚本的标准输入。模型通过文件 ID 或草稿文件名选择输入，只能使用预设操作。启用该功能不提供任意 PowerShell 命令、脚本或主机路径访问。
+
 ## 启用 Python 文档工具
 
 ```powershell

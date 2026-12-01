@@ -27,14 +27,14 @@ final class LocalFiles
         return ['images'=>array_slice($images,0,24),'next_offset'=>count($images)>24?$offset+24:null];
     }
 
-    public function get(string $id): array
+    public function get(string $id, bool $legacyFallback = true): array
     {
         if (!preg_match('/^[a-f0-9]{32}$/D',$id)) throw new ApiException('文件 ID 无效。',404);
         $s=Db::conn()->prepare('SELECT * FROM attachments WHERE id=? AND chat_id=? AND message_id IS NOT NULL');$s->execute([$id,$this->chatId]);
         if($f=$s->fetch()) {
             if(!preg_match('/^[a-f0-9]{32}\.[a-z0-9]{1,12}$/D',$f['saved_name']))throw new ApiException('文件不可用。',404);
-            $path=ConversationWorkspace::attachmentPath($f);
-        } else { $f=(new ArtifactRepository())->get($id,$this->chatId);$path=ArtifactRepository::path($f); }
+            $path=ConversationWorkspace::attachmentPath($f,$legacyFallback);
+        } else { $f=(new ArtifactRepository())->get($id,$this->chatId);$path=ConversationWorkspace::artifactPath($f,$legacyFallback); }
         if(!is_file($path)||is_link($path))throw new ApiException('文件内容不存在。',404);
         return $f+['private_path'=>$path];
     }
