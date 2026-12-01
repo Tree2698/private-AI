@@ -1,0 +1,550 @@
+'use strict';
+
+// Public access uses HTTPS; local development can continue on loopback HTTP.
+if (location.protocol !== 'https:' && !['localhost','127.0.0.1','[::1]'].includes(location.hostname)) {
+  location.replace('https://' + location.host + location.pathname + location.search + location.hash);
+}
+
+const boot = JSON.parse(document.getElementById('app-config').textContent);
+const page = document.body.dataset.page;
+const csrf = boot.csrf;
+
+async function request(endpoint, {method='GET', data, formData}={}) {
+  const options = {method, headers: {'X-CSRF-Token': csrf}, credentials:'same-origin'};
+  if(boot.user?.id)options.headers['X-Account-Id']=boot.user.id;
+  if (formData) options.body = formData;
+  else if (data !== undefined) {
+    options.headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(data);
+  }
+  const res = await fetch('api/' + endpoint, options);
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || json.ok === false) throw new Error(json.error || `HTTP ${res.status} 请求失败`);
+  return json;
+}
+
+function uploadRequest(form, onProgress) {
+  return new Promise((resolve,reject)=>{
+    const xhr=new XMLHttpRequest();
+    xhr.open('POST','api/upload.php');xhr.timeout=300000;
+    xhr.setRequestHeader('X-CSRF-Token',csrf);
+    if(boot.user?.id)xhr.setRequestHeader('X-Account-Id',boot.user.id);
+    xhr.upload.onprogress=event=>onProgress(event.lengthComputable?Math.min(100,Math.round(event.loaded/event.total*100)):null,false);
+    xhr.upload.onload=()=>onProgress(100,true);
+    xhr.onload=()=>{
+      let result;try{result=JSON.parse(xhr.responseText);}catch{reject(new Error('上传响应无效，请稍后重试。'));return;}
+      if(xhr.status<200||xhr.status>=300||result.ok===false){reject(new Error(result.error||`HTTP ${xhr.status} 上传失败`));return;}
+      resolve(result);
+    };
+    xhr.onerror=()=>reject(new Error('上传连接中断，请检查网络后重试。'));
+    xhr.ontimeout=()=>reject(new Error('上传或文件处理超时，请稍后重试。'));
+    xhr.onabort=()=>reject(new Error('上传已取消。'));
+    xhr.send(form);
+  });
+}
+
+async function uploadFile(file,chatId,onProgress) {
+  const chunkBytes=2*1024*1024;
+  if(file.size<=chunkBytes){
+    const form=new FormData();form.append('chat_id',chatId);form.append('file',file);
+    return uploadRequest(form,onProgress);
+  }
+  const transfer=await request('upload.php',{method:'POST',data:{action:'upload_start',chat_id:chatId,filename:file.name,size_bytes:file.size}});
+  if(!/^[a-f0-9]{32}$/.test(transfer.transfer_id||'')||transfer.chunk_size!==chunkBytes)throw new Error('上传任务响应无效。');
+  try{
+    for(let offset=0;offset<file.size;offset+=chunkBytes){
+      const part=file.slice(offset,Math.min(offset+chunkBytes,file.size));
+      const form=new FormData();form.append('action','upload_chunk');form.append('transfer_id',transfer.transfer_id);form.append('offset',String(offset));form.append('file',part,'chunk.bin');
+      const received=await uploadRequest(form,percent=>onProgress(Math.floor((offset+part.size*(percent===null?0:percent)/100)/file.size*100),false));
+      if(received.received_bytes!==offset+part.size)throw new Error('上传分段校验失败，请重新上传。');
+    }
+    onProgress(100,true);
+    return await request('upload.php',{method:'POST',data:{action:'upload_finish',transfer_id:transfer.transfer_id}});
+  }catch(error){
+    try{await request('upload.php',{method:'POST',data:{action:'upload_abort',transfer_id:transfer.transfer_id}});}catch{}
+    throw error;
+  }
+}
+
+if (page === 'login') {
+  let authMode='login';
+  const loginTab=document.getElementById('login-tab'),registerTab=document.getElementById('register-tab');
+  const password=document.getElementById('password'),confirmPassword=document.getElementById('confirm-password');
+  function setAuthMode(mode) {
+    authMode=mode;
+    loginTab.setAttribute('aria-selected',String(mode==='login'));registerTab.setAttribute('aria-selected',String(mode==='register'));
+    document.getElementById('register-confirm-wrap').hidden=mode!=='register';
+    confirmPassword.required=mode==='register';confirmPassword.value='';
+    password.autocomplete=mode==='register'?'new-password':'current-password';
+    document.getElementById('login-button').textContent=mode==='register'?'注册并登录':'登录';
+    document.getElementById('login-error').textContent='';
+  }
+  loginTab.addEventListener('click',()=>setAuthMode('login'));
+  registerTab.addEventListener('click',()=>setAuthMode('register'));
+  document.getElementById('login-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const button = document.getElementById('login-button');
+    const error = document.getElementById('login-error');
+    button.disabled = true;
+    error.textContent = '';
+    if(authMode==='register' && (Array.from(password.value).length<12 || password.value!==confirmPassword.value)) {
+      error.textContent=Array.from(password.value).length<12?'新密码至少需要 12 个字符。':'两次输入的密码不一致。';
+      button.disabled=false;return;
+    }
+    try {
+      await request('auth.php', {method:'POST', data:{action:authMode,username:document.getElementById('username').value.trim(),password:password.value}});
+      location.reload();
+    } catch (err) { error.textContent = err.message; button.disabled = false; }
+  });
+}
+
+if (page === 'chat') initializeChat();
+
+function initializeChat() {
+  const el = {
+    list:document.getElementById('chat-list'), messages:document.getElementById('conversation-inner'),
+    conversation:document.getElementById('conversation'), title:document.getElementById('current-title'),
+    model:document.getElementById('model-select'), prompt:document.getElementById('prompt'),
+    reasoning:document.getElementById('reasoning-select'),
+    files:document.getElementById('pending-files'), fileInput:document.getElementById('file-input'),
+    attach:document.getElementById('attach'), send:document.getElementById('send'),
+    hint:document.getElementById('status-note'), drop:document.getElementById('drop-zone'),
+    sidebar:document.getElementById('sidebar'), shade:document.getElementById('mobile-shade'),
+    toast:document.getElementById('toast'), memory:document.getElementById('memory-button'),account:document.getElementById('account-button'),
+    layout:document.getElementById('app')||document.body, search:document.getElementById('chat-search'),
+  };
+  const state = {chats:[],chatId:null,messages:[],pending:[],busy:false,uploading:false,temporaryMessage:null,streaming:false,stopping:false,requestId:null,apiConfigured:boot.api_configured!==false};
+  let streamView=null,streamNode=null,toolView=null,artifactNode=null,generationNode=null,followOutput=true,scrollFrame=null;
+  let sentAt=0,firstTextAt=0,receivedChars=0;
+  const preferenceSuffix=boot.user?.id?'-'+boot.user.id:'';
+  const savedModel = localStorage.getItem('private-ai-model-v2'+preferenceSuffix);
+  const activeModel = boot.models.includes(savedModel) ? savedModel : boot.default_model;
+  for (const model of boot.models) {
+    const option = document.createElement('option'); option.value = model; option.textContent = model;
+    el.model.append(option);
+  }
+  el.model.value = activeModel;
+  el.model.addEventListener('change', () => localStorage.setItem('private-ai-model-v2'+preferenceSuffix, el.model.value));
+  if (el.reasoning) {
+    const labels = {none:'关闭',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'极高'};
+    const efforts = boot.reasoning_efforts || [];
+    const savedEffort = localStorage.getItem('private-ai-reasoning-effort'+preferenceSuffix);
+    for (const effort of efforts) {
+      const option = document.createElement('option');
+      option.value = effort;
+      option.textContent = '思考：' + (labels[effort] || effort);
+      el.reasoning.append(option);
+    }
+    el.reasoning.value = efforts.includes(savedEffort) ? savedEffort : boot.default_reasoning_effort;
+    el.reasoning.addEventListener('change', () => localStorage.setItem('private-ai-reasoning-effort'+preferenceSuffix, el.reasoning.value));
+  }
+
+  let toastTimer;
+  function toast(message) {
+    el.toast.textContent = message;
+    el.toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.toast.classList.remove('show'), 4300);
+  }
+  const accountView=el.account&&window.AccountView ? window.AccountView.mount({
+    button:el.account,request,onSettings:settings=>{state.apiConfigured=!!settings.api_base_url&&!!settings.has_api_key;},
+    onProfile:()=>location.reload(),
+  }) : null;
+  async function refreshFileHistory(file=null){
+    if(file)state.pending=state.pending.filter(f=>f.id!==file.id);
+    if(state.chatId&&!state.busy){const result=await request('messages.php?chat_id='+encodeURIComponent(state.chatId));state.messages=result.messages;renderMessages();}
+    renderPending();
+  }
+  const storageButton=document.getElementById('storage-button');
+  if(storageButton&&window.StorageView)window.StorageView.mount({button:storageButton,request,onChange:refreshFileHistory,isBusy:()=>state.busy||state.uploading,toast});
+  function setBusy() {
+    el.send.disabled = state.uploading || (state.busy && (!state.streaming || state.stopping));
+    el.attach.disabled = state.busy || state.uploading;
+    if(el.memory)el.memory.disabled=state.busy||state.uploading;
+    el.send.textContent = state.streaming ? '■' : '↑';
+    el.send.classList.toggle('stop-mode', state.streaming);
+    el.send.title = state.streaming ? (state.stopping ? '正在停止' : '停止生成') : '发送消息';
+    el.send.setAttribute('aria-label', el.send.title);
+    el.hint.textContent = state.uploading ? '正在读取并上传文件…'
+      : state.stopping ? '正在通知服务器停止生成…'
+      : state.streaming ? (state.toolLabel || '正在生成…')
+      : state.busy ? '正在连接模型…'
+      : '';
+    updateGenerationStatus();
+  }
+  function updateGenerationStatus() {
+    if(!generationNode)return;
+    const label=state.stopping ? '正在停止…'
+      : state.toolLabel || (state.temporaryMessage?.answer ? '正在生成…'
+      : state.streaming ? '正在思考…' : '正在连接模型…');
+    const text=generationNode.querySelector('.generation-label');
+    if(text.textContent!==label)text.textContent=label;
+  }
+  function finishGeneration() {
+    generationNode?.remove();generationNode=null;
+    streamNode?.closest('.message')?.removeAttribute('aria-busy');
+    streamNode?.classList.remove('stream-answer');
+  }
+  function scrollBottom() { el.conversation.scrollTop = el.conversation.scrollHeight; }
+  function scheduleScroll(){if(!followOutput||scrollFrame!==null)return;scrollFrame=requestAnimationFrame(()=>{scrollFrame=null;if(followOutput)scrollBottom();});}
+  el.conversation.addEventListener('scroll',()=>{followOutput=el.conversation.scrollHeight-el.conversation.scrollTop-el.conversation.clientHeight<100;},{passive:true});
+  const menuButton=document.getElementById('menu-button');
+  function syncSidebarButton() {
+    const open=window.innerWidth<=820 ? el.sidebar.classList.contains('open') : !el.layout.classList.contains('sidebar-collapsed');
+    menuButton.setAttribute('aria-expanded',String(open));
+    el.sidebar.setAttribute('aria-hidden',String(!open));
+    el.sidebar.inert=!open;
+  }
+  function closeMenu() {el.sidebar.classList.remove('open');el.shade.classList.remove('show');syncSidebarButton();}
+  function toggleSidebar() {
+    if(window.innerWidth<=820) {el.sidebar.classList.toggle('open');el.shade.classList.toggle('show');}
+    else {el.layout.classList.toggle('sidebar-collapsed');}
+    syncSidebarButton();
+  }
+  menuButton.onclick=toggleSidebar;
+  document.getElementById('sidebar-collapse')?.addEventListener('click',()=>{toggleSidebar();menuButton.focus();});
+  el.shade.onclick = closeMenu;
+  window.addEventListener('resize',closeMenu);
+  syncSidebarButton();
+
+  async function refreshChats() {
+    const result = await request('chats.php');
+    state.chats = result.chats;
+    renderChats();
+  }
+  function renderChats() {
+    el.list.replaceChildren();
+    const query=(el.search?.value||'').trim().toLocaleLowerCase();
+    for (const chat of state.chats) {
+      if(query&&!String(chat.title||'').toLocaleLowerCase().includes(query))continue;
+      const wrapper = document.createElement('div'); wrapper.className = 'chat-entry' + (chat.id === state.chatId ? ' active' : '');
+      const link = document.createElement('button'); link.className = 'chat-switch'; link.textContent = chat.title; link.title = chat.title;
+      link.onclick = () => selectChat(chat.id);
+      const del = document.createElement('button'); del.className = 'delete-chat'; del.textContent = '×'; del.title = '删除此对话';del.setAttribute('aria-label','删除对话');
+      del.onclick = async () => {
+        if (state.busy || state.uploading || !confirm('确定永久删除这个对话、记忆、附件及工作区吗？')) return;
+        try {
+          await request('chats.php', {method:'POST', data:{action:'delete',chat_id:chat.id}});
+          if (state.chatId === chat.id) {state.chatId=null;state.messages=[];state.pending=[];el.title.textContent='新对话';renderMessages();renderPending();}
+          await refreshChats();
+        } catch (e) {toast(e.message);}
+      };
+      wrapper.append(link,del);el.list.append(wrapper);
+    }
+  }
+  el.search?.addEventListener('input',renderChats);
+  async function discardPending() {
+    const old = state.pending.splice(0);
+    renderPending();
+    await Promise.allSettled(old.map(f => request('upload.php', {method:'POST', data:{action:'discard',file_id:f.id}})));
+  }
+  async function selectChat(chatId) {
+    if (state.busy || state.uploading) return;
+    await discardPending();
+    state.chatId = chatId;state.messages=[];followOutput=true;
+    el.title.textContent = state.chats.find(c=>c.id===chatId)?.title || '新对话';
+    renderChats();renderMessages();closeMenu();
+    try {
+      const response = await request('messages.php?chat_id=' + encodeURIComponent(chatId));
+      if (state.chatId !== chatId) return;
+      state.messages=response.messages;renderMessages();
+    } catch(e) {toast(e.message);}
+  }
+  async function newChat() {
+    if (state.busy || state.uploading) return;
+    await discardPending();
+    state.chatId=null;state.messages=[];state.temporaryMessage=null;followOutput=true;
+    el.title.textContent='新对话';el.prompt.value='';renderChats();renderMessages();closeMenu();el.prompt.focus();
+  }
+  document.getElementById('new-chat').onclick = newChat;
+  document.getElementById('logout').onclick = async () => {
+    try {await request('auth.php',{method:'POST',data:{action:'logout'}});location.reload();}
+    catch(e) {toast(e.message);}
+  };
+  async function ensureChat() {
+    if (state.chatId) return state.chatId;
+    const response = await request('chats.php', {method:'POST',data:{action:'create'}});
+    state.chatId=response.chat.id;
+    await refreshChats();
+    return state.chatId;
+  }
+  if(el.memory&&window.ConversationMemory)window.ConversationMemory.mount({button:el.memory,request,ensureChat,currentChat:()=>state.chatId,isBusy:()=>state.busy||state.uploading,toast});
+  function renderPending() {
+    el.files.replaceChildren();
+    for (const file of state.pending) {
+      const item = document.createElement('div');item.className='pending-item';
+      const label=document.createElement('span');
+      const imageNote=file.input_mode==='docx_vision' && Number.isInteger(file.visual_count) ? ' · '+file.visual_count+' 张图片' : '';
+      label.textContent=(file.is_image?'▧ ':'▤ ')+file.filename+imageNote;label.title=file.filename+imageNote;
+      const documentPreview=window.DocumentView?.button(file,'upload');
+      const del=document.createElement('button');del.type='button';del.textContent='×';del.title='移除附件';
+      del.setAttribute('aria-label','移除 '+file.filename);
+      del.onclick=async()=>{
+        state.pending=state.pending.filter(f=>f.id!==file.id);renderPending();
+        try {await request('upload.php',{method:'POST',data:{action:'discard',file_id:file.id}});} catch(e){toast(e.message);}
+      };
+      if(file.is_image && /^[a-f0-9]{32}$/.test(file.id||'')) {
+        const thumbnail=document.createElement('img');thumbnail.className='pending-thumbnail';
+        thumbnail.src='api/file.php?id='+encodeURIComponent(file.id);thumbnail.alt='';item.append(thumbnail);
+      }
+      item.append(label);if(documentPreview)item.append(documentPreview);item.append(del);el.files.append(item);
+    }
+  }
+  async function uploadFiles(files) {
+    if (state.busy || state.uploading || !files.length) return;
+    if (files.length+state.pending.length > boot.max_attachments) {
+      toast(`单条消息最多 ${boot.max_attachments} 个附件`);return;
+    }
+    state.uploading=true;setBusy();
+    try {
+      const chatId=await ensureChat();
+      for (const file of files) {
+        if (file.size > boot.max_file_mb*1024*1024) {toast(`${file.name} 超过 ${boot.max_file_mb}MB 限制`);continue;}
+        const item=document.createElement('div');item.className='pending-item uploading-item';
+        const name=document.createElement('span');name.textContent=file.name;name.title=file.name;
+        const progress=document.createElement('progress');progress.max=100;progress.value=0;progress.setAttribute('aria-label',file.name+' 上传进度');
+        const status=document.createElement('small');status.textContent='0%';status.setAttribute('role','status');
+        item.append(name,progress,status);el.files.append(item);
+        try {
+          const result=await uploadFile(file,chatId,(percent,processing)=>{
+            if(percent===null)progress.removeAttribute('value');else progress.value=percent;
+            status.textContent=processing?'正在解析…':(percent===null?'上传中…':percent+'%');
+          });
+          state.pending.push(result.file);renderPending();
+          if(result.file.removed_files){await refreshFileHistory();toast('空间不足，已自动清理 '+result.file.removed_files+' 个较早的文件');}
+          if(result.file.visual_notice)toast(result.file.visual_notice);
+        } catch(e) {toast(`${file.name}：${e.message}`);} finally {item.remove();}
+      }
+    } catch(e){toast(e.message);}
+    finally {state.uploading=false;setBusy();el.fileInput.value='';}
+  }
+  el.attach.onclick=()=>el.fileInput.click();
+  el.fileInput.onchange=()=>uploadFiles([...el.fileInput.files]);
+  document.addEventListener('paste',event=>{
+    const target=event.target;
+    if(target!==el.prompt && (document.querySelector('dialog[open]') ||
+        (target instanceof Element && target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])'))))return;
+    const clipboard=event.clipboardData;if(!clipboard)return;
+    const items=Array.from(clipboard.items||[]).filter(item=>item.kind==='file' && String(item.type).startsWith('image/'));
+    let images=items.map(item=>({file:typeof item.getAsFile==='function'?item.getAsFile():null,type:item.type})).filter(item=>item.file);
+    if(!images.length)images=Array.from(clipboard.files||[]).filter(file=>String(file.type).startsWith('image/')).map(file=>({file,type:file.type}));
+    if(!images.length)return;
+    if(!clipboard.getData('text/plain'))event.preventDefault();
+    if(state.busy||state.uploading){toast('请等当前操作完成后再粘贴截图。');return;}
+    const extensions={'image/png':'png','image/jpeg':'jpg','image/webp':'webp'},ready=[];
+    for(const [index,item] of images.entries()) {
+      const file=item.file,type=String(file.type||item.type||'').toLowerCase(),ext=extensions[type];
+      if(!ext){toast('截图请使用 PNG、JPG 或 WebP 格式。');continue;}
+      const name=String(file.name||''),pattern=type==='image/jpeg'?/\.(?:jpg|jpeg)$/i:new RegExp('\\.'+ext+'$','i');
+      ready.push(pattern.test(name)&&file.type===type?file:new File([file],'截图-'+Date.now()+'-'+(index+1)+'.'+ext,{type,lastModified:Date.now()}));
+    }
+    if(ready.length)uploadFiles(ready);
+  });
+  el.drop.addEventListener('dragover',e=>{e.preventDefault();el.drop.classList.add('dragging');});
+  el.drop.addEventListener('dragleave',e=>{e.preventDefault();el.drop.classList.remove('dragging');});
+  el.drop.addEventListener('drop',e=>{e.preventDefault();el.drop.classList.remove('dragging');uploadFiles([...e.dataTransfer.files]);});
+
+  function appendText(parent, className, text) {
+    const node=document.createElement('div');node.className=className;node.textContent=text;parent.append(node);return node;
+  }
+  function renderMessages() {
+    streamView?.dispose();streamView=null;streamNode=null;
+    generationNode=null;
+    el.messages.replaceChildren();
+    const empty=!state.messages.length && !state.temporaryMessage;
+    el.layout.classList.toggle('empty-chat',empty);
+    if (empty) {
+      const welcome=document.createElement('div');welcome.className='welcome';
+      appendText(welcome,'welcome-icon','✦');
+      const h=document.createElement('h2');h.textContent='有什么可以帮忙？';welcome.append(h);
+      el.messages.append(welcome);return;
+    }
+    const show=[...state.messages];
+    if(state.temporaryMessage) {
+      show.push({role:'user',content:state.temporaryMessage.text,attachments:state.temporaryMessage.files,context_status:state.temporaryMessage.contextStatus});
+      show.push({role:'assistant',content:state.temporaryMessage.answer,waiting:true,streaming:true,attachments:[],artifacts:state.temporaryMessage.artifacts,toolEvents:state.temporaryMessage.toolEvents});
+    }
+    for(const msg of show) {
+      const row=document.createElement('article');row.className='message '+msg.role;
+      appendText(row,'message-avatar',msg.role==='user'?'你':'✦');
+      const body=document.createElement('div');body.className='message-body';
+      appendText(body,'message-header',msg.role==='user'?'你':'Private AI');
+      if(msg.attachments?.length) {
+        const files=document.createElement('div');files.className='message-files';
+        for(const file of msg.attachments) {
+          if(file.mime?.startsWith('image/')) {
+            const img=document.createElement('img');img.className='image-thumb';
+            img.src='api/file.php?id='+encodeURIComponent(file.id);
+            img.alt=file.filename;img.loading='lazy';
+            const preview=document.createElement('button');preview.type='button';preview.className='image-preview';preview.setAttribute('aria-label','放大查看 '+file.filename);
+            preview.addEventListener('click',()=>window.MessageView.openImage(img.src,file.filename,preview));
+            img.addEventListener('load',scheduleScroll,{once:true});preview.append(img);files.append(preview);
+          } else {
+            const item=document.createElement('div');item.className='message-file';
+            const name=document.createElement('span');name.textContent='▤ '+file.filename;item.append(name);
+            const preview=window.DocumentView?.button(file,'upload');if(preview)item.append(preview);files.append(item);
+          }
+        }
+        body.append(files);
+      }
+      if(msg.streaming) {
+        row.setAttribute('aria-busy','true');
+        const textNode=appendText(body,'message-text stream-answer',msg.content || '');
+        textNode.setAttribute('aria-label','AI 正在生成的回答');
+        streamNode=textNode;streamView=window.MessageView.stream(textNode,scheduleScroll);
+        if(msg.content)streamView.append(msg.content);
+        const progress=document.createElement('div');body.append(progress);toolView=window.ToolView.progress(progress);
+        for(const event of msg.toolEvents||[])toolView.update(event);
+        generationNode=document.createElement('div');generationNode.className='generation-status';
+        generationNode.setAttribute('role','status');
+        const typing=document.createElement('span');typing.className='typing';typing.setAttribute('aria-hidden','true');
+        for(let i=0;i<3;i++)typing.append(document.createElement('i'));
+        generationNode.append(typing);
+        appendText(generationNode,'generation-label','');
+        body.append(generationNode);updateGenerationStatus();
+      } else if(msg.waiting) {
+        const typing=document.createElement('div');typing.className='typing';
+        for(let i=0;i<3;i++) typing.append(document.createElement('i'));
+        body.append(typing);
+      } else if(msg.content) {
+        const messageNode=appendText(body,'message-text','');
+        window.MessageView.render(messageNode,msg.content,msg.role==='assistant');
+        if(msg.role==='assistant') {
+          const copy=document.createElement('button');copy.type='button';copy.className='copy-message';copy.textContent='复制回复';
+          copy.onclick=async()=>{try{await navigator.clipboard.writeText(msg.content);toast('已复制到剪贴板');}catch(e){toast('复制失败，请手动选择文字');}};
+          body.append(copy);
+        }
+      }
+      const generated=document.createElement('div');generated.className='generated-files';
+      window.ToolView.appendFiles(generated,msg.artifacts);body.append(generated);
+      if(msg.streaming)artifactNode=generated;
+      row.append(body);el.messages.append(row);
+      if(msg.role==='user'&&(msg.context_compressed||msg.context_status)) {
+        const notice=createContextNotice(msg.context_status||'done');
+        if(msg.context_status)notice.dataset.pendingContext='true';
+        el.messages.append(notice);
+      }
+    }
+    scheduleScroll();
+  }
+
+  function randomRequestId() {
+    const bytes=new Uint8Array(16);crypto.getRandomValues(bytes);
+    return Array.from(bytes, n=>n.toString(16).padStart(2,'0')).join('');
+  }
+  function createContextNotice(status) {
+    const notice=document.createElement('div');notice.className='context-notice';notice.setAttribute('role','status');
+    const labels={start:'正在压缩对话上下文…',done:'已压缩对话上下文，原始消息仍保留。',stopped:'已停止上下文压缩。',failed:'上下文压缩未完成，原始消息仍保留。'};
+    notice.textContent=labels[status]||labels.start;
+    return notice;
+  }
+  function showStreamContext(event) {
+    if(!state.temporaryMessage||!['start','done','stopped','failed'].includes(event.status))return;
+    state.temporaryMessage.contextStatus=event.status;
+    let notice=el.messages.querySelector('[data-pending-context]');
+    if(!notice) {
+      notice=createContextNotice(event.status);notice.dataset.pendingContext='true';
+      const assistant=streamNode?.closest('.message');
+      if(assistant)assistant.before(notice);else el.messages.append(notice);
+    } else notice.textContent=createContextNotice(event.status).textContent;
+    state.toolLabel=event.status==='start'?'正在压缩上下文…':'';
+    setBusy();scheduleScroll();
+  }
+  function showStreamDelta(delta) {
+    if(!state.temporaryMessage)return;
+    state.temporaryMessage.answer += delta;
+    if(!firstTextAt)firstTextAt=performance.now();
+    receivedChars+=Array.from(delta).length;
+    state.toolLabel='';updateGenerationStatus();
+    streamView?.append(delta);
+  }
+  function showStreamTool(event) {
+    if(!state.temporaryMessage)return;
+    state.temporaryMessage.toolEvents.push(event);toolView?.update(event);
+    if(event.file) {
+      state.temporaryMessage.artifacts.push(event.file);
+      if(artifactNode)window.ToolView.appendFiles(artifactNode,[event.file]);
+    }
+    state.toolLabel=event.status==='running'?(event.name==='inspect_archive'?'正在读取压缩包…':event.name==='search_files'?'正在检索文件…':'正在处理文件/技能…'):'正在整理回复…';
+    setBusy();scheduleScroll();
+  }
+  async function stopStreaming() {
+    if(!state.streaming || state.stopping || !state.chatId || !state.requestId)return;
+    state.stopping=true;setBusy();
+    try {
+      await request('stop.php',{method:'POST',data:{chat_id:state.chatId,request_id:state.requestId}});
+    } catch(e) {
+      if(!state.streaming)return;
+      toast('停止请求失败：'+e.message);
+      state.stopping=false;setBusy();
+    }
+  }
+  async function sendMessage() {
+    if(state.busy || state.uploading)return;
+    const text=el.prompt.value.trim();
+    if(!text&&!state.pending.length)return;
+    if(!state.apiConfigured){toast('请先在账号设置中填写 API 线路和 Key。');accountView?.open();return;}
+    state.busy=true;setBusy();
+    try {
+      const chatId=await ensureChat();
+      const files=[...state.pending];
+      state.requestId=randomRequestId();
+      state.temporaryMessage={text,files,answer:'',toolEvents:[],artifacts:[],contextStatus:null};state.toolLabel='';
+      sentAt=performance.now();firstTextAt=0;receivedChars=0;followOutput=true;
+      el.prompt.value='';state.pending=[];renderPending();renderMessages();
+      const res=await fetch('api/stream.php',{
+        method:'POST',credentials:'same-origin',
+        headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,...(boot.user?.id?{'X-Account-Id':boot.user.id}:{})},
+        body:JSON.stringify({chat_id:chatId,text,model:el.model.value,reasoning_effort:el.reasoning?.value || null,file_ids:files.map(f=>f.id),request_id:state.requestId}),
+      });
+      if(!res.ok) {
+        const payload=await res.json().catch(()=>({}));
+        throw new Error(payload.error || `HTTP ${res.status} 请求失败`);
+      }
+      state.streaming=true;setBusy();
+      let completion=null;
+      let streamError=null;
+      await window.SseClient.consume(res,(event,data)=>{
+        if(event==='delta' && typeof data.text==='string') showStreamDelta(data.text);
+        else if(event==='context') showStreamContext(data);
+        else if(event==='tool') showStreamTool(data);
+        else if(event==='error') {streamError=String(data.message||'流式生成失败');if(state.temporaryMessage?.contextStatus==='start')showStreamContext({status:'failed'});}
+        else if(event==='done') completion=data.status;
+      });
+      streamView?.flush();
+      finishGeneration();
+      const endedAt=performance.now();
+      const measured=firstTextAt ? `首字 ${((firstTextAt-sentAt)/1000).toFixed(1)} 秒 · ${Math.round(receivedChars/Math.max(.001,(endedAt-firstTextAt)/1000))} 字符/秒 · 总计 ${((endedAt-sentAt)/1000).toFixed(1)} 秒` : '';
+      if(completion==='stopped')toast('已停止生成；收到的内容会保留在历史记录中。');
+      if(streamError)toast(streamError);
+      state.temporaryMessage=null;
+      const [response]=await Promise.all([request('messages.php?chat_id='+encodeURIComponent(chatId)),refreshChats()]);
+      state.messages=response.messages;
+      el.title.textContent=state.chats.find(c=>c.id===chatId)?.title||'对话';
+      renderMessages();
+      el.hint.textContent=measured;
+    } catch(e) {
+      state.temporaryMessage=null;
+      toast(e.message);
+      // 用户消息已落库时重新读取，避免断线后再次发送相同附件。
+      if(state.chatId) {
+        try {
+          const r=await request('messages.php?chat_id='+encodeURIComponent(state.chatId));
+          state.messages=r.messages;await refreshChats();renderMessages();
+        } catch(ignore){renderMessages();}
+      }
+    } finally {
+      finishGeneration();
+      streamView?.dispose();streamView=null;streamNode=null;
+      toolView=null;artifactNode=null;state.toolLabel='';
+      state.busy=false;state.streaming=false;state.stopping=false;state.requestId=null;
+      const measured=el.hint.textContent.startsWith('首字 ')?el.hint.textContent:'';
+      setBusy();if(measured)el.hint.textContent=measured;el.prompt.focus();
+    }
+  }
+  el.send.onclick=()=>state.streaming?stopStreaming():sendMessage();
+  el.prompt.addEventListener('keydown',event=>{
+    if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();sendMessage();}
+  });
+  refreshChats().then(()=>{renderMessages();}).catch(e=>toast(e.message));
+}

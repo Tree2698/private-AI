@@ -1,0 +1,3 @@
+# Spreadsheets
+
+Use create_document with filename ending in .xlsx and sheets: [{name, rows: [[cell]]}]. Each sheet's first row is its header. Use JSON numbers/booleans/null for corresponding cell types. All JSON strings are stored as literal text, including strings starting with =; formulas/macros/external workbook connections are not executed. For calculated results, derive the numbers from the actual supplied data and explain assumptions. Maximum 8 sheets, 2000 rows per sheet, 30 columns, 20000 total cells. For small CSV/TSV use create_file; potentially active spreadsheet string prefixes are escaped. Read relevant uploaded data with read_file first. Return only real generated download links.

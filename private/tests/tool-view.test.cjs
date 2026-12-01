@@ -1,0 +1,15 @@
+const assert=require('node:assert/strict');const fs=require('node:fs');
+const {JSDOM}=require('../vendor-js/node_modules/jsdom');
+const dom=new JSDOM('<body><div id="progress"></div><div id="files"></div></body>',{runScripts:'outside-only',url:'http://127.0.0.1/chat/'});const w=dom.window;
+w.eval(fs.readFileSync((process.env.PRIVATE_AI_ASSET_ROOT || (require('node:path').resolve(__dirname, '../../web/assets') + '/'))+'tool-view.js','utf8'));
+const file={id:'c'.repeat(32),filename:'<img src=x onerror=alert(1)>.md',size_bytes:2048,download_url:'javascript:alert(1)'};
+const container=w.document.getElementById('files');w.ToolView.appendFiles(container,[file,file]);
+assert.equal(container.querySelectorAll('a').length,1,'Duplicate SSE/history artifacts render once');
+assert.equal(container.querySelector('a').getAttribute('href'),'api/download.php?id='+'c'.repeat(32));
+assert.ok(container.textContent.includes(file.filename));assert.equal(container.querySelector('img'),null,'Filename remains text');
+w.ToolView.appendFiles(container,[{...file,id:'../../secret'}]);assert.equal(container.querySelectorAll('a').length,1,'Path payload cannot become a link');
+const progress=w.ToolView.progress(w.document.getElementById('progress'));
+progress.update({id:'call_1',name:'create_document',status:'running'});assert.ok(w.document.getElementById('progress').textContent.includes('生成文档'));
+progress.update({id:'call_1',name:'create_document',status:'done'});assert.equal(w.document.querySelectorAll('.tool-step').length,1);assert.equal(w.document.querySelector('.tool-step').dataset.status,'done');
+progress.update({id:'call_2',name:'run_shell',status:'error',message:'<script>bad</script>'});assert.equal(w.document.querySelector('script'),null);
+console.log('tool-view: 9 checks OK');w.close();

@@ -1,0 +1,39 @@
+<?php
+declare(strict_types=1);
+namespace App;
+
+final class LocalFiles
+{
+    public function __construct(private readonly string $chatId) { (new ChatRepository())->ensure($chatId); }
+    public function list(): array
+    {
+        $s=Db::conn()->prepare('SELECT id,filename,mime,size_bytes FROM attachments WHERE chat_id=? AND message_id IS NOT NULL ORDER BY created_at DESC LIMIT 60');$s->execute([$this->chatId]);
+        $files=[];foreach($s->fetchAll() as $f)$files[]=$f+['source'=>'upload'];
+        foreach((new ArtifactRepository())->forChat($this->chatId) as $f)$files[]=ArtifactRepository::publicFile($f)+['source'=>'generated'];
+        return $files;
+    }
+    public function get(string $id): array
+    {
+        if (!preg_match('/^[a-f0-9]{32}$/D',$id)) throw new ApiException('文件 ID 无效。',404);
+        $s=Db::conn()->prepare('SELECT * FROM attachments WHERE id=? AND chat_id=? AND message_id IS NOT NULL');$s->execute([$id,$this->chatId]);
+        if($f=$s->fetch()) {
+            if(!preg_match('/^[a-f0-9]{32}\.[a-z0-9]{1,12}$/D',$f['saved_name']))throw new ApiException('文件不可用。',404);
+            $path=ConversationWorkspace::attachmentPath($f);
+        } else { $f=(new ArtifactRepository())->get($id,$this->chatId);$path=ArtifactRepository::path($f); }
+        if(!is_file($path)||is_link($path))throw new ApiException('文件内容不存在。',404);
+        return $f+['private_path'=>$path];
+    }
+    public function read(string $id,int $offset,int $limit): array
+    {
+        $f=$this->get($id);$text=(string)($f['extracted_text']??'');
+        $ext=strtolower(pathinfo($f['filename'],PATHINFO_EXTENSION));
+        if($ext==='docx'&&!isset($f['saved_name']))$text=TextExtractor::extract($f['private_path'],'docx',$f['filename'],true);
+        if (in_array($ext,['txt','md','csv','tsv','json','jsonl','xml','yaml','yml','html','css','js','ts','py','c','cpp','h','java','sql','tex','svg'],true)) {
+            $raw=file_get_contents($f['private_path'],false,null,0,2*1024*1024);
+            if(is_string($raw)&&!str_contains($raw,"\0"))$text=mb_check_encoding($raw,'UTF-8')?$raw:mb_convert_encoding($raw,'UTF-8','GB18030,GBK,UTF-8,ISO-8859-1');
+        }
+        $length=mb_strlen($text);$part=mb_substr($text,$offset,$limit);$next=$offset+mb_strlen($part);
+        return ['file_id'=>$id,'filename'=>$f['filename'],'text'=>$part,'total_chars'=>$length,'next_offset'=>$next<$length?$next:null,
+            'note'=>$f['mime']==='application/pdf'?'PDF 原件会作为原生视觉文件输入；这里仅返回可提取文字。':(str_starts_with($f['mime'],'image/')?'图片通过视觉输入提供，此工具不运行 OCR。':'文本按字符分页；二进制文档返回提取文字。')];
+    }
+}

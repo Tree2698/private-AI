@@ -1,0 +1,28 @@
+const assert=require('node:assert/strict'),fs=require('node:fs');
+const {JSDOM}=require('../vendor-js/node_modules/jsdom');
+const root=process.env.PRIVATE_AI_ASSET_ROOT||require('node:path').resolve(__dirname, '../../web/assets') + '/';
+const dom=new JSDOM('<body><button id="files">文件</button></body>',{runScripts:'outside-only',url:'https://private.example/chat/'}),w=dom.window;
+if(fs.existsSync(root+'storage-view.js'))w.eval(fs.readFileSync(root+'storage-view.js','utf8'));
+assert.ok(w.StorageView,'Account file management available');
+const file={id:'a'.repeat(32),source:'upload',filename:'<img src=x>.docx',mime:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',size_bytes:1024,modified_at:1700000000,chat_title:'<b>private chat</b>',available:true,busy:false};
+let items=[file],calls=[],changed=[],previewed=[];
+w.confirm=()=>true;w.DocumentView={button:(f,s)=>{const b=w.document.createElement('button');b.textContent='预览';b.onclick=()=>previewed.push([f.id,s]);return b;}};
+const request=async(endpoint,options)=>{calls.push([endpoint,options]);if(options?.data?.action==='delete'){items=items.filter(f=>f.id!==options.data.id);return {ok:true};}const page=Number(new URL(endpoint,'https://private.example/').searchParams.get('page')||1);return {ok:true,files:items.slice((page-1)*30,page*30),used_bytes:1024,limit_bytes:2147483648,page,page_size:30,total:items.length,total_files:items.length};};
+const view=w.StorageView.mount({button:w.document.getElementById('files'),request,onChange:f=>changed.push(f)});
+(async()=>{
+ w.document.getElementById('files').click();await new Promise(r=>setTimeout(r,5));
+ const dialog=w.document.querySelector('.storage-dialog');assert.ok(dialog.hasAttribute('open'));
+ assert.ok(dialog.textContent.includes('2 GB'));assert.ok(dialog.textContent.includes(file.filename));assert.equal(dialog.querySelector('img'),null,'Filename and chat are plain text');
+ assert.equal(dialog.querySelector('a[download]').getAttribute('href'),'api/download.php?source=upload&id='+'a'.repeat(32));
+ [...dialog.querySelectorAll('button')].find(b=>b.textContent==='预览').click();assert.deepEqual(previewed,[[file.id,'upload']]);
+ dialog.querySelector('[aria-label="删除 '+file.filename+'"]').click();await new Promise(r=>setTimeout(r,5));
+ const deletion=calls.find(c=>c[1]?.data?.action==='delete');assert.equal(deletion[0],'files.php');assert.equal(deletion[1].method,'POST');assert.equal(deletion[1].data.source,'upload');assert.equal(changed.length,1);assert.equal(dialog.querySelectorAll('.storage-file').length,0);
+ dialog.querySelector('[aria-label="关闭文件管理"]').click();assert.equal(dialog.hasAttribute('open'),false);
+ items=Array.from({length:31},(_,i)=>({...file,id:(i+1).toString(16).padStart(32,'0'),filename:'file-'+i+'.docx'}));
+ await view.open();[...dialog.querySelectorAll('button')].find(b=>b.textContent==='下一页').click();await new Promise(r=>setTimeout(r,5));
+ assert.equal(dialog.querySelectorAll('.storage-file').length,1);
+ dialog.querySelector('[data-delete]').click();await new Promise(r=>setTimeout(r,5));
+ assert.equal(dialog.querySelectorAll('.storage-file').length,30,'Deleting the last row of a page returns to the preceding page');
+ assert.equal(dialog.querySelector('.storage-pages span').textContent,'1 / 1');
+ dom.window.close();console.log('storage-view: 15 checks OK');
+})().catch(e=>{console.error(e);dom.window.close();process.exitCode=1;});

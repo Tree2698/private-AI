@@ -1,0 +1,43 @@
+<?php
+declare(strict_types=1);
+spl_autoload_register(static function(string $n):void { if(str_starts_with($n,'App\\')) require dirname(__DIR__).'/app/'.substr($n,4).'.php'; });
+$db=new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
+$db->exec('PRAGMA foreign_keys=ON;CREATE TABLE chats(id TEXT PRIMARY KEY,title TEXT,created_at INTEGER,updated_at INTEGER); CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE,role TEXT,content TEXT,created_at INTEGER); CREATE TABLE attachments(id TEXT PRIMARY KEY,chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE,message_id INTEGER,filename TEXT,saved_name TEXT,mime TEXT,size_bytes INTEGER,extracted_text TEXT,created_at INTEGER)');
+(new ReflectionProperty(\App\Db::class,'connection'))->setValue(null,$db);
+assert(class_exists(\App\ToolBroker::class),'Scoped local tool broker must exist');
+$settings=require dirname(__DIR__).'/config/tools.php';
+(new ReflectionProperty(\App\Config::class,'values'))->setValue(null,$settings+['models'=>['test']]);
+require_once __DIR__.'/fixtures/account-fixture.php';fixtureAccount($db);
+$repo=new \App\ChatRepository();$a=$repo->create()['id'];$b=$repo->create()['id'];$request=str_repeat('d',32);
+$tools=new \App\ToolBroker($a,$request,static fn()=>false);
+$foreign=null;$count=0;
+$check=static function(bool $ok,string $name)use(&$count):void{if(!$ok)throw new RuntimeException($name);$count++;};
+$reject=static function(callable $fn,string $name)use($check):void{try{$fn();$check(false,$name);}catch(\App\ApiException $e){$check(in_array($e->httpStatus,[400,403,404,413,422,429],true),$name);}};
+try{
+    $f=$tools->execute('create_file',['filename'=>'结果.md','content'=>"# 标题\n**内容**"]);
+    $id=$f['file']['id'];$check(preg_match('/^[a-f0-9]{32}$/D',$id)===1,'Artifacts have opaque IDs');
+    $check($tools->execute('read_file',['file_id'=>$id])['text']==="# 标题\n**内容**",'Generated text can be read by ID');
+    $check(count($tools->execute('list_files',[])['files'])===1,'List current conversation files');
+    $other=new \App\ToolBroker($b,$request,static fn()=>false);
+    $reject(fn()=>$other->execute('read_file',['file_id'=>$id]),'Deny cross-chat file reads');
+    foreach(['../config.php','CON.txt','COM¹.md','LPT³.txt','x.php','x.html.','x\r\n.md','x.txt:secret','C:\\secret.txt'] as $name) $reject(fn()=>$tools->execute('create_file',['filename'=>$name,'content'=>'x']),'Deny unsafe filename '.$name);
+    $reject(fn()=>$tools->execute('run_shell',['command'=>'whoami']),'No arbitrary shell tool');
+    $reject(fn()=>$tools->execute('create_file',['filename'=>'a.txt','content'=>'x','path'=>'C:\\']),'Reject unknown arguments');
+    $reject(fn()=>$tools->execute('read_skill',['name'=>'../../config/app.php']),'Skill path traversal denied');
+    $skills=$tools->execute('list_skills',[])['skills'];$check(count($skills)>=4,'Curated skills discoverable');
+    $check(str_contains($tools->execute('read_skill',['name'=>'documents'])['instructions'],'create_document'),'Document skill contains usable tool instructions');
+    $foreign=$other->execute('create_file',['filename'=>'other.txt','content'=>'other'])['file'];
+    $reject(fn()=>$tools->execute('create_zip',['filename'=>'mix.zip','file_ids'=>[$foreign['id']]]),'Cannot package another chat files');
+    $zip=$tools->execute('create_zip',['filename'=>'结果.zip','file_ids'=>[$id]])['file'];
+    $file=(new \App\ArtifactRepository())->get($zip['id'],$a);$z=new ZipArchive();$z->open(\App\ArtifactRepository::path($file));
+    $check($z->numFiles===1&&$z->getFromIndex(0)==="# 标题\n**内容**",'ZIP contains only selected scoped files');$z->close();
+    $members=$tools->execute('inspect_archive',['file_id'=>$zip['id'],'query'=>'.md']);
+    $check(count($members['members'])===1,'Archive tool finds a named source member');
+    $check($tools->execute('inspect_archive',['file_id'=>$zip['id'],'member'=>$members['members'][0]['index']])['text']==="# 标题\n**内容**",'Archive tool reads actual member content');
+    $reject(fn()=>$other->execute('inspect_archive',['file_id'=>$zip['id']]),'Deny archive reads across conversations');
+    $mid=$repo->addMessage($a,'assistant','已生成文件');(new \App\ArtifactRepository())->bind($a,$request,$mid);
+    $check(count($repo->messageList($a)[0]['artifacts'])===2,'Artifacts persist with assistant history');
+    $path=\App\ArtifactRepository::path((new \App\ArtifactRepository())->get($id,$a));$repo->delete($a);
+    $check(!is_file($path),'Deleting conversation removes artifact bytes');$a='';
+}finally{if($a!=='')$repo->delete($a);$repo->delete($b);}
+echo "ToolWorkspaceTest: $count checks OK\n";

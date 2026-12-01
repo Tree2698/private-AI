@@ -1,0 +1,12 @@
+* text=auto
+*.php text eol=lf
+*.py text eol=lf
+*.js text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.bcmap binary
+*.pfb binary
+*.ttf binary
+*.pdf binary
+web/assets/vendor/** -text -whitespace
+web/assets/texmath.js -text -whitespace
