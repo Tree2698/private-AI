@@ -6,7 +6,11 @@ require dirname(__DIR__, 2) . '/private/deploy/bootstrap.php';
     \App\Auth::requireLogin();
     $repo = new \App\ChatRepository();
     if ($_SERVER['REQUEST_METHOD'] === 'GET') {
-        \App\Http::json(['ok' => true, 'chats' => $repo->list()]);
+        $chats = $repo->list();
+        $jobs = (new \App\GenerationJobs())->latest();
+        foreach ($chats as &$chat) $chat['job'] = $jobs[$chat['id']] ?? null;
+        unset($chat);
+        \App\Http::json(['ok' => true, 'chats' => $chats]);
     }
     \App\Http::requireMethod('POST');
     \App\Auth::requireCsrf();

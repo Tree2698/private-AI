@@ -32,6 +32,8 @@ test('streams and stop controls belong to their own chat', async () => {
     const body=new ReadableStream({start(controller){streams.set(data.chat_id,{data,controller});}});
     return new Response(body,{headers:{'Content-Type':'text/event-stream'}});
   };
+
+  require('./fixtures/jobs-from-stream.cjs')(window);
   for(const file of ['message-view.js','tool-view.js','sse-client.js','app.js']) window.eval(fs.readFileSync(path.join(web,'assets',file),'utf8'));
   const select=index=>[...doc.querySelectorAll('.chat-switch')].find(button=>button.textContent===chats[index].title).click();
   const send=text=>{doc.getElementById('prompt').value=text;doc.getElementById('send').click();};

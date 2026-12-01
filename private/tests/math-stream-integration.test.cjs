@@ -7,7 +7,7 @@ const html='<!doctype html><body data-page="chat"><script id="app-config" type="
 const dom=new JSDOM(html,{runScripts:'outside-only',url:'http://127.0.0.1/chat/',pretendToBeVisual:true});const w=dom.window;
 const chatCss=w.document.createElement('style');chatCss.textContent=fs.readFileSync(root+'app.css','utf8');w.document.head.append(chatCss);
 const frames=[];w.requestAnimationFrame=callback=>{frames.push(callback);return frames.length;};
-const id='a'.repeat(32);const answer='## GPIO\n\n**寄存器**\n\n```c\nGPIO1 = 1;\n```'+'\n\n公式：\\(v=\\frac{d}{t}\\)';let created=false,sent=false;
+const id='a'.repeat(32);const answer='## GPIO\n\n**寄存器**\n\n```c\nGPIO1 = 1;\n```'+'\n\n公式：\\(v=\\frac{d}{t}\\)';let created=false,sent=false,complete;
 w.TextDecoder=TextDecoder;w.TextEncoder=TextEncoder;
 w.fetch=async(url,options={})=>{
   const data=options.body?JSON.parse(options.body):null;
@@ -15,18 +15,21 @@ w.fetch=async(url,options={})=>{
   if(url==='api/chats.php')return Response.json({ok:true,chats:created?[{id,title:'test'}]:[]});
   if(url==='api/stream.php'){
     sent=true;assert.equal(data.reasoning_effort,'medium');assert.equal(data.text,'test');
-    const stream=new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('event: start\ndata: {}\n\n'));for(const character of answer)c.enqueue(new TextEncoder().encode('event: delta\ndata: '+JSON.stringify({text:character})+'\n\n'));setTimeout(()=>{c.enqueue(new TextEncoder().encode('event: done\ndata: {"status":"completed"}\n\n'));c.close();},250);}});
+    const stream=new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('event: start\ndata: {}\n\n'));for(const character of answer)c.enqueue(new TextEncoder().encode('event: delta\ndata: '+JSON.stringify({text:character})+'\n\n'));complete=()=>{c.enqueue(new TextEncoder().encode('event: done\ndata: {"status":"completed"}\n\n'));c.close();};}});
     return new Response(stream,{headers:{'Content-Type':'text/event-stream'}});
   }
   if(url.startsWith('api/messages.php'))return Response.json({ok:true,messages:[{role:'user',content:'test'},{role:'assistant',content:answer,artifacts:[{id:'b'.repeat(32),filename:'result.md',size_bytes:100}]}]});
   throw Error('Unexpected test URL '+url);
 };
+
+  require('./fixtures/jobs-from-stream.cjs')(w);
 for(const file of ['markdown-it.min.js','purify.min.js','texmath.js','katex.min.js','message-view.js','tool-view.js','sse-client.js','app.js'])if(fs.existsSync(root+file))w.eval(fs.readFileSync(root+file,'utf8'));
 (async()=>{
   await new Promise(r=>setTimeout(r,0));w.document.getElementById('prompt').value='test';w.document.getElementById('send').click();
   const liveDeadline=Date.now()+2000;
   while(!w.document.querySelector('.assistant math mfrac')){if(Date.now()>liveDeadline)throw Error('Streaming formula did not render');await new Promise(r=>setTimeout(r,10));}
   assert.ok(w.document.getElementById('send').classList.contains('stop-mode'),'Formula is visible before the streaming reply completes');
+  complete();
   const deadline=Date.now()+2000;while(!w.document.querySelector('.assistant .code-frame')||w.document.getElementById('send').classList.contains('stop-mode')){if(Date.now()>deadline)throw Error('Stream rendering timed out');await new Promise(r=>setTimeout(r,10));}
   assert.ok(sent);assert.equal(w.document.querySelector('.assistant strong').textContent,'寄存器');
   assert.ok(w.document.querySelector('.assistant math mfrac'),'A formula survives actual SSE streaming and message reload');

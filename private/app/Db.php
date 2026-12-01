@@ -70,6 +70,23 @@ final class Db
                 through_message_id INTEGER NOT NULL, created_at INTEGER NOT NULL,
                 UNIQUE(chat_id,trigger_message_id)
             )");
+            $db->exec("CREATE TABLE IF NOT EXISTS generation_jobs (
+                request_id TEXT PRIMARY KEY,
+                chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+                message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                model TEXT NOT NULL, reasoning_effort TEXT,
+                status TEXT NOT NULL, slot INTEGER, stop_requested INTEGER NOT NULL DEFAULT 0,
+                error TEXT, saved INTEGER NOT NULL DEFAULT 0
+            )");
+            $db->exec("CREATE UNIQUE INDEX IF NOT EXISTS generation_active_chat ON generation_jobs(chat_id) WHERE status IN ('queued','running')");
+            $db->exec("CREATE UNIQUE INDEX IF NOT EXISTS generation_active_slot ON generation_jobs(slot) WHERE status='running'");
+            $db->exec('CREATE INDEX IF NOT EXISTS generation_chat_message ON generation_jobs(chat_id,message_id DESC)');
+            $db->exec("CREATE TABLE IF NOT EXISTS generation_events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                request_id TEXT NOT NULL REFERENCES generation_jobs(request_id) ON DELETE CASCADE,
+                kind TEXT NOT NULL, payload TEXT NOT NULL
+            )");
+            $db->exec('CREATE INDEX IF NOT EXISTS generation_event_job ON generation_events(request_id,seq)');
             self::migrateLegacyAccount($db);
             $db->exec("CREATE TRIGGER IF NOT EXISTS chats_owner_required_insert
                 BEFORE INSERT ON chats WHEN NEW.user_id IS NULL

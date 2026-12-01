@@ -78,3 +78,27 @@ test('a failed message load keeps its chat selected and can be retried', async (
     await until(() => window.document.querySelector('#conversation-inner').textContent.includes('聊天记录已恢复'));
   } finally { window.close(); }
 });
+
+test('a new tab restores a running job and later reads its stored reply', async () => {
+  const user = {id:12,role:'user',content:'关页前发送的任务'};
+  const reply = {id:13,role:'assistant',content:'标签页关闭时完成的回复'};
+  const remote = {status:'running',message_id:12,request_id:'c'.repeat(32),chat_id:chatId};
+  const fetch = async url => {
+    if (url==='api/chats.php') return Response.json({ok:true,chats:[{id:chatId,title:'后台会话',job:remote}]});
+    if (url.startsWith('api/stream.php?')) return Response.json({ok:true,job:remote,events:[{seq:1,kind:'delta',data:{text:'正在写回复'}}].filter(e=>e.seq>Number(new URL(url,'http://127.0.0.1').searchParams.get('after')))});
+    assert.ok(url.startsWith('api/messages.php?'));
+    return Response.json({ok:true,messages:remote.status==='completed'?[user,reply]:[user]});
+  };
+  const first = start(fetch, chatId);
+  try {
+    await until(()=>first.document.querySelector('.chat-running'));
+    await until(()=>first.document.querySelector('.stream-answer')?.textContent==='正在写回复');
+    assert.equal([...first.document.querySelectorAll('.message.user')].length,1);
+  } finally {first.close();}
+  remote.status='completed';
+  const second = start(fetch, chatId);
+  try {
+    await until(()=>second.document.querySelector('.assistant .message-text')?.textContent===reply.content);
+    assert.equal(second.document.querySelector('.chat-running'),null);
+  } finally {second.close();}
+});

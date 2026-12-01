@@ -17,9 +17,10 @@ async function request(endpoint, {method='GET', data, formData}={}) {
     options.headers['Content-Type'] = 'application/json';
     options.body = JSON.stringify(data);
   }
-  const historyRead = method === 'GET' && /^(?:chats|messages)\.php(?:\?|$)/.test(endpoint);
+  const retryable = (method === 'GET' && /^(?:chats|messages|stream)\.php(?:\?|$)/.test(endpoint))
+    || endpoint === 'stream.php?background=1';
   for (let attempt = 0; ; attempt++) {
-    const controller = historyRead ? new AbortController() : null;
+    const controller = retryable ? new AbortController() : null;
     const timeout = controller && setTimeout(() => controller.abort(), 8000);
     let response, json;
     try {
@@ -31,12 +32,16 @@ async function request(endpoint, {method='GET', data, formData}={}) {
       if (timeout) clearTimeout(timeout);
     }
     const transient = !response || [408, 502, 503, 504].includes(response.status) || (response.ok && !json);
-    if (historyRead && transient && attempt < 2) {
+    if (retryable && transient && attempt < 2) {
       await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
       continue;
     }
     if (transient) throw new Error(json?.error || '连接暂时中断，请重试。');
-    if (!response.ok || json?.ok === false) throw new Error(json?.error || `HTTP ${response.status} 请求失败`);
+    if (!response.ok || json?.ok === false) {
+      const error = new Error(json?.error || `HTTP ${response.status} 请求失败`);
+      error.status = response.status;
+      throw error;
+    }
     return json;
   }
 }
@@ -133,6 +138,8 @@ function initializeChat() {
   };
   const jobs = new Map();
   const drafts = new Map();
+  const activeJob = job => job?.status === 'queued' || job?.status === 'running';
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   const maxParallelChats = 2;
   let creatingChat = null;
   let submitting = false;
@@ -142,6 +149,7 @@ function initializeChat() {
     get streaming() {return !!jobs.get(this.chatId)?.streaming;},
     get stopping() {return !!jobs.get(this.chatId)?.stopping;},
     get temporaryMessage() {return jobs.get(this.chatId)?.message;},
+    get queued() {return jobs.get(this.chatId)?.status === 'queued';},
     get toolLabel() {return jobs.get(this.chatId)?.toolLabel || '';},
   };
   let streamView=null,streamNode=null,toolView=null,artifactNode=null,generationNode=null,followOutput=true,scrollFrame=null;
@@ -203,7 +211,7 @@ function initializeChat() {
     renderPending();
   }
   const storageButton=document.getElementById('storage-button');
-  if(storageButton&&window.StorageView)window.StorageView.mount({button:storageButton,request,onChange:refreshFileHistory,isBusy:()=>state.busy||state.uploading,toast});
+  if(storageButton&&window.StorageView)window.StorageView.mount({button:storageButton,request,onChange:refreshFileHistory,isBusy:()=>state.uploading,currentChat:()=>state.chatId,toast});
   function setBusy() {
     el.send.disabled = state.uploading || (state.busy && (!state.streaming || state.stopping));
     el.attach.disabled = state.busy || state.uploading;
@@ -214,6 +222,7 @@ function initializeChat() {
     el.send.setAttribute('aria-label', el.send.title);
     el.hint.textContent = state.uploading ? '正在读取并上传文件…'
       : state.stopping ? '正在通知服务器停止生成…'
+      : state.queued ? '等待后台处理…'
       : state.streaming ? (state.toolLabel || '正在生成…')
       : state.busy ? '正在连接模型…'
       : '';
@@ -222,6 +231,7 @@ function initializeChat() {
   function updateGenerationStatus() {
     if(!generationNode)return;
     const label=state.stopping ? '正在停止…'
+      : state.queued ? '等待后台处理…'
       : state.toolLabel || (state.temporaryMessage?.answer ? '正在生成…'
       : state.streaming ? '正在思考…' : '正在连接模型…');
     const text=generationNode.querySelector('.generation-label');
@@ -258,6 +268,9 @@ function initializeChat() {
     const result = await request('chats.php');
     if (!Array.isArray(result.chats)) throw new Error('历史对话加载失败，请重试。');
     state.chats = result.chats;
+    for (const {id, job} of state.chats) {
+      if (activeJob(job) && !jobs.has(id)) restoreJob(job);
+    }
     renderChats();
   }
   function renderChats() {
@@ -274,8 +287,12 @@ function initializeChat() {
         spinner.className = 'chat-running';
         spinner.setAttribute('aria-hidden','true');
         link.prepend(spinner);
-        link.setAttribute('aria-label',chat.title+'，正在生成');
-        link.title = chat.title+' · 正在生成';
+        const label = jobs.get(chat.id).status === 'queued' ? '等待后台处理' : '正在生成';
+        link.setAttribute('aria-label',chat.title+'，'+label);
+        link.title = chat.title+' · '+label;
+      } else if (jobNotice(chat.job)) {
+        link.title = chat.title+' · '+jobNotice(chat.job);
+        link.setAttribute('aria-label',link.title);
       }
       const del = document.createElement('button'); del.className = 'delete-chat'; del.textContent = '×'; del.title = '删除此对话';del.setAttribute('aria-label','删除对话');
       del.disabled = jobs.has(chat.id);
@@ -523,7 +540,15 @@ function initializeChat() {
         el.messages.append(notice);
       }
     }
+    const notice = !state.busy && jobNotice(state.chats.find(chat=>chat.id===state.chatId)?.job);
+    if (notice) appendText(el.messages,'context-notice',notice).setAttribute('role','status');
     scheduleScroll();
+  }
+
+  function jobNotice(job) {
+    if (job?.status === 'stopped') return '已停止后台任务。';
+    if (job?.status === 'error' || job?.status === 'interrupted') return job.error || '后台任务中断，请重试。';
+    return '';
   }
 
   function randomRequestId() {
@@ -576,7 +601,7 @@ function initializeChat() {
     job.stopping = true;
     setBusy();
     try {
-      await request('stop.php',{method:'POST',data:{chat_id:job.chatId,request_id:job.requestId}});
+      await request('stop.php',{method:'POST',data:{chat_id:job.chatId,request_id:job.requestId,background:true}});
     } catch (error) {
       if (jobs.get(job.chatId)!==job) return;
       job.stopping = false;
@@ -601,7 +626,7 @@ function initializeChat() {
       job = {
         chatId, requestId:randomRequestId(), history:state.messages,
         message:{text,files,answer:'',toolEvents:[],artifacts:[],contextStatus:null},
-        streaming:false, stopping:false, toolLabel:'', sentAt:performance.now(), firstTextAt:0, receivedChars:0,
+        status:null, cursor:0, streaming:false, stopping:false, toolLabel:'', sentAt:performance.now(), firstTextAt:0, receivedChars:0,
       };
       jobs.set(chatId,job);
       el.prompt.value = '';
@@ -612,62 +637,127 @@ function initializeChat() {
     finally {submitting = false;setBusy();}
     if (job) await runChat(job,model,effort);
   }
-  async function runChat(job, model, effort) {
-    const {chatId,requestId,message} = job;
-    const title = () => state.chats.find(chat=>chat.id===chatId)?.title || '对话';
-    const notify = text => toast(state.chatId===chatId ? text : title()+' · '+text);
-    let completion, streamError, measured;
+  function updateJob(job, remote) {
+    job.status = remote.status;
+    job.stopping ||= remote.stopping;
+  }
+  function progressUrl(job) {
+    return 'stream.php?chat_id='+encodeURIComponent(job.chatId)+'&request_id='+encodeURIComponent(job.requestId)+'&after='+job.cursor;
+  }
+  async function restoreJob(remote) {
+    const chatId = remote.chat_id;
+    const job = {
+      chatId, requestId:remote.request_id, cursor:0, status:remote.status,
+      history:[], message:null, streaming:true, stopping:remote.stopping, toolLabel:'',
+      firstTextAt:0, receivedChars:0,
+    };
+    jobs.set(chatId,job);
     try {
-      const res = await fetch('api/stream.php',{
-        method:'POST',credentials:'same-origin',
-        headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,...(boot.user?.id?{'X-Account-Id':boot.user.id}:{})},
-        body:JSON.stringify({chat_id:chatId,text:message.text,model,reasoning_effort:effort,file_ids:message.files.map(file=>file.id),request_id:requestId}),
-      });
-      if (!res.ok) {
-        const payload = await res.json().catch(()=>({}));
-        throw new Error(payload.error || `HTTP ${res.status} 请求失败`);
+      while (!job.message) {
+        try {
+          const result = await request('messages.php?chat_id='+encodeURIComponent(chatId));
+          const message = result.messages.find(item=>Number(item.id)===remote.message_id);
+          if (!message) throw new Error('未找到任务对应的消息。');
+          job.history = result.messages.filter(item=>Number(item.id)<remote.message_id);
+          job.message = {text:message.content,files:message.attachments||[],answer:'',toolEvents:[],artifacts:[],contextStatus:null};
+        } catch (error) {
+          if (error.status || document.visibilityState === 'hidden') throw error;
+          await pause(1800);
+        }
+      }
+      if (state.chatId===chatId) {state.messages=job.history;renderMessages();setBusy();}
+      await followJob(job);
+    } catch (error) {
+      if (jobs.get(chatId)===job) {jobs.delete(chatId);renderChats();setBusy();}
+      if (state.chatId===chatId) showReadRetry(el.messages,error.message,()=>selectChat(chatId));
+    }
+  }
+  async function runChat(job, model, effort) {
+    const {chatId, requestId, message} = job;
+    try {
+      let remote;
+      try {
+        const result = await request('stream.php?background=1',{method:'POST',data:{
+          chat_id:chatId, request_id:requestId, text:message.text, model, reasoning_effort:effort,
+          file_ids:message.files.map(file=>file.id),
+        }});
+        remote = result.job;
+      } catch (error) {
+        if (error.status) throw error;
+        // A lost HTTP response does not invalidate an already accepted submission.
+        remote = (await request(progressUrl(job))).job;
       }
       job.streaming = true;
+      updateJob(job,remote);
+      renderChats();
       if (state.chatId===chatId) setBusy();
-      await window.SseClient.consume(res,(event,data)=>{
-        if (event==='delta' && typeof data.text==='string') showStreamDelta(job,data.text);
-        else if (event==='context') showStreamContext(job,data);
-        else if (event==='tool') showStreamTool(job,data);
-        else if (event==='error') {
-          streamError = String(data.message || '流式生成失败');
-          if (message.contextStatus==='start') showStreamContext(job,{status:'failed'});
-        } else if (event==='done') completion = data.status;
-      });
-      if (!completion && !streamError) streamError = '连接已中断，正在读取已保存的回复。';
-      const endedAt = performance.now();
-      if (job.firstTextAt) measured = `首字 ${((job.firstTextAt-job.sentAt)/1000).toFixed(1)} 秒 · ${Math.round(job.receivedChars/Math.max(.001,(endedAt-job.firstTextAt)/1000))} 字符/秒 · 总计 ${((endedAt-job.sentAt)/1000).toFixed(1)} 秒`;
-    } catch (error) {streamError = error.message;}
-    job.streaming = false;
-    job.stopping = false;
-    if (state.chatId===chatId) {streamView?.flush();finishGeneration();setBusy();}
-    if (completion==='stopped') notify('已停止生成，收到的内容会保留在历史记录中。');
-    if (streamError) notify(streamError);
-    try {
-      const response = await request('messages.php?chat_id='+encodeURIComponent(chatId));
-      if (!Array.isArray(response.messages)) throw new Error('聊天记录加载失败，请重试。');
-      job.history = response.messages;
+      await followJob(job);
     } catch (error) {
-      // Preserve the visible partial answer until server history is available again.
-      if (message.answer) job.history = [...job.history,{role:'user',content:message.text,attachments:message.files},
-        {role:'assistant',content:message.answer,artifacts:message.artifacts}];
-      if (!streamError) notify(error.message);
-    } finally {
       jobs.delete(chatId);
       renderChats();
+      toast(error.message);
       if (state.chatId===chatId) {
-        state.messages = job.history;
-        renderMessages();setBusy();
-        if (measured) el.hint.textContent = measured;
+        if (!job.streaming) {el.prompt.value ||= message.text;state.pending=message.files;renderPending();}
+        setBusy();renderMessages();
+      } else if (!job.streaming && !drafts.get(chatId)?.text) {
+        drafts.set(chatId,{text:message.text,files:message.files});
       }
-      refreshChats().then(()=>{
-        if (state.chatId===chatId) el.title.textContent = title();
-      }).catch(()=>{});
     }
+  }
+  async function followJob(job) {
+    const {chatId, message} = job;
+    let remote;
+    while (true) {
+      let batch;
+      try {
+        batch = await request(progressUrl(job));
+      } catch (error) {
+        if (error.status) throw error;
+        await pause(1800);
+        continue;
+      }
+      remote = batch.job;
+      const prior = job.status;
+      updateJob(job,remote);
+      if (prior!==job.status) renderChats();
+      if (state.chatId===chatId) setBusy();
+      for (const event of batch.events) {
+        job.cursor = event.seq;
+        if (event.kind==='delta' && typeof event.data.text==='string') showStreamDelta(job,event.data.text);
+        else if (event.kind==='context') showStreamContext(job,event.data);
+        else if (event.kind==='tool') showStreamTool(job,event.data);
+      }
+      if (batch.events.length>=100) continue;
+      if (!activeJob(remote)) break;
+      await pause(state.chatId===chatId ? 350 : 1000);
+    }
+    const endedAt = performance.now();
+    const rate = job.sentAt && job.firstTextAt && `首字 ${((job.firstTextAt-job.sentAt)/1000).toFixed(1)} 秒 · ${Math.round(job.receivedChars/Math.max(.001,(endedAt-job.firstTextAt)/1000))} 字符/秒 · 总计 ${((endedAt-job.sentAt)/1000).toFixed(1)} 秒`;
+    if (state.chatId===chatId) {streamView?.flush();finishGeneration();}
+    try {
+      const result = await request('messages.php?chat_id='+encodeURIComponent(chatId));
+      if (!Array.isArray(result.messages)) throw new Error('聊天记录加载失败，请重试。');
+      job.history = result.messages;
+    } catch (error) {
+      // Keep accepted input and visible output until history can be read again.
+      job.history = [...job.history,{role:'user',content:message.text,attachments:message.files},
+        ...(message.answer||message.artifacts.length?[{role:'assistant',content:message.answer,artifacts:message.artifacts}]:[])];
+      toast(error.message);
+    }
+    const chat = state.chats.find(item=>item.id===chatId);
+    if (chat) chat.job = remote;
+    jobs.delete(chatId);
+    renderChats();
+    const notice = jobNotice(remote);
+    if (notice && state.chatId!==chatId) toast((chat?.title||'对话')+' · '+notice);
+    if (state.chatId===chatId) {
+      state.messages = job.history;
+      setBusy();renderMessages();
+      if (!notice && rate) el.hint.textContent = rate;
+    }
+    refreshChats().then(()=>{
+      if (state.chatId===chatId) el.title.textContent=state.chats.find(item=>item.id===chatId)?.title||'对话';
+    }).catch(()=>{});
   }
   el.send.onclick=()=>state.streaming?stopStreaming():sendMessage();
   el.prompt.addEventListener('keydown',event=>{
@@ -681,10 +771,13 @@ function initializeChat() {
       let saved = null;
       try { if (activeChatKey) saved = sessionStorage.getItem(activeChatKey); } catch {}
       if (state.chats.some(chat => chat.id === saved)) await selectChat(saved);
+      else if (jobs.size) await selectChat(jobs.keys().next().value);
       else {if (saved) rememberChat(null);renderMessages();}
     } catch (error) {
       showReadRetry(el.list, error.message, loadHistory);
     }
   }
   loadHistory();
+  window.addEventListener('pageshow', event=>{if(event.persisted) refreshChats().catch(()=>{});});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden) refreshChats().catch(()=>{});});
 }

@@ -21,6 +21,8 @@ w.fetch=async(url,options={})=>{
   if(url.startsWith('api/messages.php'))return Response.json({ok:true,messages:[{role:'user',content:'test'},{role:'assistant',content:answer,artifacts:[{id:'b'.repeat(32),filename:'result.md',size_bytes:100}]}]});
   throw Error('Unexpected test URL '+url);
 };
+
+  require('./fixtures/jobs-from-stream.cjs')(w);
 for(const file of ['markdown-it.min.js','purify.min.js','message-view.js','tool-view.js','sse-client.js','app.js'])w.eval(fs.readFileSync(root+file,'utf8'));
 (async()=>{
   await new Promise(r=>setTimeout(r,0));w.document.getElementById('prompt').value='test';w.document.getElementById('send').click();

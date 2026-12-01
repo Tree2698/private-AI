@@ -2,6 +2,24 @@
 declare(strict_types=1);
 require dirname(__DIR__, 2) . '/private/deploy/bootstrap.php';
 
+// The async client submits once, then reads progress with short independent requests.
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' || ($_GET['background'] ?? '') === '1') {
+    \App\Http::run(static function (): void {
+        \App\Auth::requireLogin();
+        $jobs = new \App\GenerationJobs();
+        if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+            $chat = $_GET['chat_id'] ?? null;
+            $id = $_GET['request_id'] ?? null;
+            $after = filter_var($_GET['after'] ?? 0, FILTER_VALIDATE_INT, ['options'=>['min_range'=>0]]);
+            if (!is_string($chat) || !is_string($id) || $after === false) throw new \App\ApiException('任务查询参数无效。', 422);
+            \App\Http::json(['ok'=>true] + $jobs->read($chat, $id, $after));
+        }
+        \App\Http::requireMethod('POST');
+        \App\Auth::requireCsrf();
+        \App\Http::json(['ok'=>true, 'job'=>$jobs->submit(\App\Http::payload())], 202);
+    });
+}
+
 $started = false;
 $answer = '';
 $repo = null;

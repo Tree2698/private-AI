@@ -20,6 +20,8 @@ w.fetch=async(url,options={})=>{
   if(url.startsWith('api/messages.php'))return Response.json({ok:true,messages:[{role:'user',content:'question',context_compressed:true},{role:'assistant',content:'answer'}]});
   throw Error('Unexpected test URL: '+url);
 };
+
+  require('./fixtures/jobs-from-stream.cjs')(w);
 for(const file of ['markdown-it.min.js','purify.min.js','message-view.js','tool-view.js','sse-client.js','app.js'])w.eval(fs.readFileSync(path.join(assets,file),'utf8'));
 const emit=(event,data)=>controller.enqueue(new TextEncoder().encode('event: '+event+'\ndata: '+JSON.stringify(data)+'\n\n'));
 async function until(fn,message){const end=Date.now()+2500;while(!fn()){if(Date.now()>end)throw Error(message);await new Promise(r=>setTimeout(r,5));}}

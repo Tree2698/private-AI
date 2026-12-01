@@ -22,7 +22,7 @@ final class AccountStorage
             if($exceptRequest!==null&&basename($path)===$chatId.'_'.$exceptRequest.'.active')continue;
             if(!is_link($path)&&is_file($path)&&(int)filemtime($path)>time()-3600)return true;
         }
-        return false;
+        return GenerationJobs::busy($chatId,$exceptRequest);
     }
     private function files(): array
     {
@@ -34,14 +34,24 @@ final class AccountStorage
         }unset($f);
         return $files;
     }
-    public function listing(int $page=1,string $query='',string $source='all'): array
+    public function listing(int $page=1,string $query='',string $source='all',string $chatId=''): array
     {
         if($page<1||$page>100000||mb_strlen($query)>120||!in_array($source,['all','upload','artifact'],true))throw new ApiException('文件列表参数无效。');
+        if ($chatId !== '') (new ChatRepository())->ensure($chatId);
         $files=$this->files();$used=array_sum(array_column($files,'size_bytes'));$all=count($files);
-        $files=array_values(array_filter($files,static fn($f)=>($source==='all'||$source===$f['source'])&&($query===''||mb_stripos($f['filename'],$query)!==false||mb_stripos($f['chat_title'],$query)!==false)));
+        $groups = [];
+        foreach ($files as $file) {
+            $id = $file['chat_id'];
+            $groups[$id] ??= ['chat_id'=>$id, 'title'=>$file['chat_title'], 'total'=>0, 'used_bytes'=>0, 'modified_at'=>0];
+            $groups[$id]['total']++;
+            $groups[$id]['used_bytes'] += $file['size_bytes'];
+            $groups[$id]['modified_at'] = max($groups[$id]['modified_at'], $file['modified_at']);
+        }
+        uasort($groups, static fn($a, $b) => ($b['modified_at'] <=> $a['modified_at']) ?: strcmp($a['chat_id'], $b['chat_id']));
+        $files=array_values(array_filter($files,static fn($f)=>($chatId==''||$f['chat_id']===$chatId)&&($source==='all'||$source===$f['source'])&&($query===''||mb_stripos($f['filename'],$query)!==false||mb_stripos($f['chat_title'],$query)!==false)));
         usort($files,static fn($a,$b)=>($b['modified_at']<=>$a['modified_at'])?:strcmp($a['id'],$b['id']));$total=count($files);
         $public=[];foreach(array_slice($files,($page-1)*30,30) as $f)$public[]=['id'=>$f['id'],'source'=>$f['source'],'filename'=>$f['filename'],'mime'=>$f['mime'],'size_bytes'=>$f['size_bytes'],'modified_at'=>$f['modified_at'],'chat_id'=>$f['chat_id'],'chat_title'=>$f['chat_title'],'available'=>$f['available'],'busy'=>self::busy($f['chat_id'])];
-        return ['files'=>$public,'used_bytes'=>$used,'limit_bytes'=>self::limit(),'total_files'=>$all,'total'=>$total,'page'=>$page,'page_size'=>30];
+        return ['groups'=>array_values($groups),'files'=>$public,'used_bytes'=>$used,'limit_bytes'=>self::limit(),'total_files'=>$all,'total'=>$total,'page'=>$page,'page_size'=>30];
     }
     private function eraseMetadata(array $file): void
     {

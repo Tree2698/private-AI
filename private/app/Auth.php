@@ -4,6 +4,19 @@ namespace App;
 
 final class Auth
 {
+    private static ?string $workerOwner = null;
+
+    public static function runAsWorker(string $owner, callable $work): mixed
+    {
+        if (PHP_SAPI !== 'cli' || self::$workerOwner !== null) {
+            throw new \LogicException('Job identity can only be set by a CLI worker.');
+        }
+        if (!(new AccountRepository())->byId($owner)) throw new ApiException('任务账号已不存在。', 404);
+        self::$workerOwner = $owner;
+        try { return $work(); }
+        finally { self::$workerOwner = null; }
+    }
+
     public static function start(): void
     {
         if (session_status() === PHP_SESSION_ACTIVE) return;
@@ -50,7 +63,12 @@ final class Auth
         }
     }
 
-    public static function userId(): string { self::requireLogin(); return (string)$_SESSION['user_id']; }
+    public static function userId(): string
+    {
+        if (self::$workerOwner !== null) return self::$workerOwner;
+        self::requireLogin();
+        return (string) $_SESSION['user_id'];
+    }
     public static function user(): array
     {
         $id=self::userId(); $user=(new AccountRepository())->byId($id);

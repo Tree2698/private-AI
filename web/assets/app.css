@@ -124,3 +124,6 @@ body[data-page="chat"]{overflow:hidden}
 
 .chat-running{display:inline-block;width:11px;height:11px;margin-right:7px;border:1.5px solid var(--muted);border-top-color:transparent;border-radius:50%;vertical-align:-1px;animation:chat-spin .75s linear infinite}
 @keyframes chat-spin{to{transform:rotate(360deg)}}
+
+.storage-conversation{width:100%;margin-bottom:9px;border:1px solid var(--stroke);border-radius:8px;padding:9px;background:var(--panel);color:var(--text);font-size:13px}
+.storage-group-title{margin:14px 0 7px;font-size:13px;font-weight:600;overflow-wrap:anywhere}

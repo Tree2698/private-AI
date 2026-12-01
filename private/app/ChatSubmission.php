@@ -14,7 +14,7 @@ final class ChatSubmission
     }
 
     /** Validate and persist before opening the response stream. */
-    public static function prepareInput(array $data, ChatRepository $repo,?string $requestId=null): array
+    public static function prepareInput(array $data, ChatRepository $repo,?string $requestId=null,bool $insideTransaction=false): array
     {
         foreach (['chat_id','text','model'] as $field) {
             if (isset($data[$field]) && !is_string($data[$field])) throw new ApiException('消息参数格式无效。',422);
@@ -33,7 +33,7 @@ final class ChatSubmission
         (new AccountRepository())->credentials(Auth::userId());
         $reasoningEffort = ReasoningEffort::resolve($data['reasoning_effort'] ?? null);
         if($requestId!==null)StreamCancellation::validateId($requestId);
-        $db=Db::conn();$db->exec('BEGIN IMMEDIATE');$registered=false;
+        $db=Db::conn();if(!$insideTransaction)$db->exec('BEGIN IMMEDIATE');$registered=false;
         try {
             $repo->ensure($chatId);
             if (AccountStorage::busy($chatId)) throw new ApiException('此会话正在生成，请等待完成或先停止。',409);
@@ -41,10 +41,10 @@ final class ChatSubmission
             $messageId=$repo->addMessage($chatId,'user',$text);
             $repo->attachToMessage($messageId,$files);
             if($requestId!==null){StreamCancellation::begin($chatId,$requestId);$registered=true;}
-            $db->exec('COMMIT');
+            if(!$insideTransaction)$db->exec('COMMIT');
         } catch (\Throwable $e) {
             if($registered)StreamCancellation::clear($chatId,$requestId);
-            $db->exec('ROLLBACK');
+            if(!$insideTransaction)$db->exec('ROLLBACK');
             throw $e;
         }
         return [

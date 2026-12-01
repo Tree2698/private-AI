@@ -10,6 +10,7 @@ require dirname(__DIR__, 2) . '/private/deploy/bootstrap.php';
     $chatId = (string) ($data['chat_id'] ?? '');
     $requestId = (string) ($data['request_id'] ?? '');
     (new \App\ChatRepository())->ensure($chatId);
-    \App\StreamCancellation::mark($chatId, $requestId);
+    if (($data['background'] ?? false) === true) (new \App\GenerationJobs())->stop($chatId, $requestId);
+    else \App\StreamCancellation::mark($chatId, $requestId);
     \App\Http::json(['ok' => true]);
 });

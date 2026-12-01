@@ -32,6 +32,8 @@ function fixture() {
     if (url.startsWith('api/messages.php')) return Response.json({ok:true,messages:[{role:'user',content:'test'},{role:'assistant',content:'**回答**'}]});
     throw new Error('Unexpected test URL: ' + url);
   };
+
+  require('./fixtures/jobs-from-stream.cjs')(w);
   for (const file of ['markdown-it.min.js','purify.min.js','message-view.js','tool-view.js','sse-client.js','app.js']) w.eval(fs.readFileSync(assets + file, 'utf8'));
   return {
     w,
