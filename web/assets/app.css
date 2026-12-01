@@ -116,3 +116,8 @@
   white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4;
   font: 13px/1.65 Consolas, "Courier New", monospace;
 }
+
+body[data-page="chat"]{overflow:hidden}
+.app-layout .sidebar,.app-layout .workspace,.app-layout .conversation,.app-layout .chat-list{min-height:0}
+.app-layout .conversation,.app-layout .chat-list{overscroll-behavior-y:contain}
+.history-retry{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px;color:var(--muted)}

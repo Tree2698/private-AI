@@ -17,10 +17,28 @@ async function request(endpoint, {method='GET', data, formData}={}) {
     options.headers['Content-Type'] = 'application/json';
     options.body = JSON.stringify(data);
   }
-  const res = await fetch('api/' + endpoint, options);
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok || json.ok === false) throw new Error(json.error || `HTTP ${res.status} 请求失败`);
-  return json;
+  const historyRead = method === 'GET' && /^(?:chats|messages)\.php(?:\?|$)/.test(endpoint);
+  for (let attempt = 0; ; attempt++) {
+    const controller = historyRead ? new AbortController() : null;
+    const timeout = controller && setTimeout(() => controller.abort(), 8000);
+    let response, json;
+    try {
+      response = await fetch('api/' + endpoint, controller ? {...options, signal:controller.signal} : options);
+      json = await response.json();
+    } catch {
+      // A broken connection or a proxy error page can leave no JSON body.
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
+    const transient = !response || [408, 502, 503, 504].includes(response.status) || (response.ok && !json);
+    if (historyRead && transient && attempt < 2) {
+      await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
+      continue;
+    }
+    if (transient) throw new Error(json?.error || '连接暂时中断，请重试。');
+    if (!response.ok || json?.ok === false) throw new Error(json?.error || `HTTP ${response.status} 请求失败`);
+    return json;
+  }
 }
 
 function uploadRequest(form, onProgress) {
@@ -117,6 +135,16 @@ function initializeChat() {
   let streamView=null,streamNode=null,toolView=null,artifactNode=null,generationNode=null,followOutput=true,scrollFrame=null;
   let sentAt=0,firstTextAt=0,receivedChars=0;
   const preferenceSuffix=boot.user?.id?'-'+boot.user.id:'';
+  const activeChatKey = boot.user?.id ? 'private-ai-active-chat:' + location.pathname + ':' + boot.user.id : null;
+  let selection = 0;
+  let openingChat = false;
+  function rememberChat(chatId) {
+    if (!activeChatKey) return;
+    try {
+      if (chatId) sessionStorage.setItem(activeChatKey, chatId);
+      else sessionStorage.removeItem(activeChatKey);
+    } catch { /* Sessions remain usable when browser storage is disabled. */ }
+  }
   const savedModel = localStorage.getItem('private-ai-model-v2'+preferenceSuffix);
   const activeModel = boot.models.includes(savedModel) ? savedModel : boot.default_model;
   for (const model of boot.models) {
@@ -202,17 +230,19 @@ function initializeChat() {
     syncSidebarButton();
   }
   menuButton.onclick=toggleSidebar;
-  document.getElementById('sidebar-collapse')?.addEventListener('click',()=>{toggleSidebar();menuButton.focus();});
+  document.getElementById('sidebar-collapse')?.addEventListener('click',()=>{toggleSidebar();menuButton.focus({preventScroll:true});});
   el.shade.onclick = closeMenu;
   window.addEventListener('resize',closeMenu);
   syncSidebarButton();
 
   async function refreshChats() {
     const result = await request('chats.php');
+    if (!Array.isArray(result.chats)) throw new Error('历史对话加载失败，请重试。');
     state.chats = result.chats;
     renderChats();
   }
   function renderChats() {
+    const scrollTop = el.list.scrollTop;
     el.list.replaceChildren();
     const query=(el.search?.value||'').trim().toLocaleLowerCase();
     for (const chat of state.chats) {
@@ -225,12 +255,13 @@ function initializeChat() {
         if (state.busy || state.uploading || !confirm('确定永久删除这个对话、记忆、附件及工作区吗？')) return;
         try {
           await request('chats.php', {method:'POST', data:{action:'delete',chat_id:chat.id}});
-          if (state.chatId === chat.id) {state.chatId=null;state.messages=[];state.pending=[];el.title.textContent='新对话';renderMessages();renderPending();}
+          if (state.chatId === chat.id) {++selection;openingChat=false;rememberChat(null);state.chatId=null;state.messages=[];state.pending=[];el.title.textContent='新对话';renderMessages();renderPending();}
           await refreshChats();
         } catch (e) {toast(e.message);}
       };
       wrapper.append(link,del);el.list.append(wrapper);
     }
+    el.list.scrollTop = scrollTop;
   }
   el.search?.addEventListener('input',renderChats);
   async function discardPending() {
@@ -240,21 +271,51 @@ function initializeChat() {
   }
   async function selectChat(chatId) {
     if (state.busy || state.uploading) return;
+    const target = ++selection;
+    openingChat = true;
     await discardPending();
-    state.chatId = chatId;state.messages=[];followOutput=true;
+    if (target !== selection) return;
+    state.chatId = chatId;
+    state.messages = [];
+    followOutput = true;
+    rememberChat(chatId);
     el.title.textContent = state.chats.find(c=>c.id===chatId)?.title || '新对话';
     renderChats();renderMessages();closeMenu();
     try {
       const response = await request('messages.php?chat_id=' + encodeURIComponent(chatId));
-      if (state.chatId !== chatId) return;
-      state.messages=response.messages;renderMessages();
-    } catch(e) {toast(e.message);}
+      if (target !== selection) return;
+      if (!Array.isArray(response.messages)) throw new Error('聊天记录加载失败，请重试。');
+      state.messages = response.messages;
+      renderMessages();
+    } catch (error) {
+      if (target === selection) showReadRetry(el.messages, error.message, () => selectChat(chatId));
+    } finally {
+      if (target === selection) openingChat = false;
+    }
+  }
+  function showReadRetry(container, message, retry) {
+    const status = document.createElement('div');
+    status.className = 'history-retry';
+    status.setAttribute('role', 'status');
+    const label = document.createElement('span');
+    label.textContent = message;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'quiet-button';
+    button.textContent = '重试';
+    button.onclick = () => { button.disabled = true; retry(); };
+    status.append(label, button);
+    container.replaceChildren(status);
   }
   async function newChat() {
     if (state.busy || state.uploading) return;
+    const target = ++selection;
+    openingChat = false;
     await discardPending();
+    if (target !== selection) return;
+    rememberChat(null);
     state.chatId=null;state.messages=[];state.temporaryMessage=null;followOutput=true;
-    el.title.textContent='新对话';el.prompt.value='';renderChats();renderMessages();closeMenu();el.prompt.focus();
+    el.title.textContent='新对话';el.prompt.value='';renderChats();renderMessages();closeMenu();el.prompt.focus({preventScroll:true});
   }
   document.getElementById('new-chat').onclick = newChat;
   document.getElementById('logout').onclick = async () => {
@@ -265,7 +326,8 @@ function initializeChat() {
     if (state.chatId) return state.chatId;
     const response = await request('chats.php', {method:'POST',data:{action:'create'}});
     state.chatId=response.chat.id;
-    await refreshChats();
+    rememberChat(state.chatId);
+    refreshChats().catch(error => toast(error.message));
     return state.chatId;
   }
   if(el.memory&&window.ConversationMemory)window.ConversationMemory.mount({button:el.memory,request,ensureChat,currentChat:()=>state.chatId,isBusy:()=>state.busy||state.uploading,toast});
@@ -292,6 +354,7 @@ function initializeChat() {
   }
   async function uploadFiles(files) {
     if (state.busy || state.uploading || !files.length) return;
+    if (openingChat) {toast('聊天记录正在加载，请稍后再上传。');return;}
     if (files.length+state.pending.length > boot.max_attachments) {
       toast(`单条消息最多 ${boot.max_attachments} 个附件`);return;
     }
@@ -480,6 +543,7 @@ function initializeChat() {
     }
   }
   async function sendMessage() {
+    if (openingChat) {toast('聊天记录正在加载，请稍后再发送。');return;}
     if(state.busy || state.uploading)return;
     const text=el.prompt.value.trim();
     if(!text&&!state.pending.length)return;
@@ -518,11 +582,14 @@ function initializeChat() {
       if(completion==='stopped')toast('已停止生成；收到的内容会保留在历史记录中。');
       if(streamError)toast(streamError);
       state.temporaryMessage=null;
-      const [response]=await Promise.all([request('messages.php?chat_id='+encodeURIComponent(chatId)),refreshChats()]);
+      const sidebarRefresh=refreshChats().catch(error => toast(error.message));
+      const response=await request('messages.php?chat_id='+encodeURIComponent(chatId));
       state.messages=response.messages;
       el.title.textContent=state.chats.find(c=>c.id===chatId)?.title||'对话';
       renderMessages();
       el.hint.textContent=measured;
+      await sidebarRefresh;
+      el.title.textContent=state.chats.find(c=>c.id===chatId)?.title||'对话';
     } catch(e) {
       state.temporaryMessage=null;
       toast(e.message);
@@ -530,7 +597,8 @@ function initializeChat() {
       if(state.chatId) {
         try {
           const r=await request('messages.php?chat_id='+encodeURIComponent(state.chatId));
-          state.messages=r.messages;await refreshChats();renderMessages();
+          state.messages=r.messages;renderMessages();
+          refreshChats().catch(error => toast(error.message));
         } catch(ignore){renderMessages();}
       }
     } finally {
@@ -539,12 +607,25 @@ function initializeChat() {
       toolView=null;artifactNode=null;state.toolLabel='';
       state.busy=false;state.streaming=false;state.stopping=false;state.requestId=null;
       const measured=el.hint.textContent.startsWith('首字 ')?el.hint.textContent:'';
-      setBusy();if(measured)el.hint.textContent=measured;el.prompt.focus();
+      setBusy();if(measured)el.hint.textContent=measured;el.prompt.focus({preventScroll:true});
     }
   }
   el.send.onclick=()=>state.streaming?stopStreaming():sendMessage();
   el.prompt.addEventListener('keydown',event=>{
     if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();sendMessage();}
   });
-  refreshChats().then(()=>{renderMessages();}).catch(e=>toast(e.message));
+  async function loadHistory() {
+    const initialSelection = selection;
+    try {
+      await refreshChats();
+      if (selection !== initialSelection || state.chatId || state.busy || state.uploading) return;
+      let saved = null;
+      try { if (activeChatKey) saved = sessionStorage.getItem(activeChatKey); } catch {}
+      if (state.chats.some(chat => chat.id === saved)) await selectChat(saved);
+      else {if (saved) rememberChat(null);renderMessages();}
+    } catch (error) {
+      showReadRetry(el.list, error.message, loadHistory);
+    }
+  }
+  loadHistory();
 }

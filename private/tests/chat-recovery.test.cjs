@@ -1,0 +1,80 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {test} = require('node:test');
+const {JSDOM} = require('../vendor-js/node_modules/jsdom');
+
+const root = path.resolve(__dirname, '../../web');
+const page = fs.readFileSync(path.join(root, 'index.php'), 'utf8');
+const markup = page.slice(page.indexOf('  <div class="app-layout"'), page.lastIndexOf('<?php endif; ?>'));
+const assets = path.join(root, 'assets');
+const chatId = 'a'.repeat(32);
+const accountId = 'b'.repeat(32);
+
+function start(fetch, activeChat) {
+  const boot = {csrf:'fixture',models:['synthetic-model'],default_model:'synthetic-model',user:{id:accountId}};
+  const dom = new JSDOM(`<body data-page="chat"><script id="app-config" type="application/json">${JSON.stringify(boot)}</script>${markup.replace(/<\?[\s\S]*?\?>/g, '')}</body>`, {
+    runScripts:'outside-only',url:'http://127.0.0.1/chat/',pretendToBeVisual:true,
+  });
+  if (activeChat) dom.window.sessionStorage.setItem('private-ai-active-chat:/chat/:' + accountId, activeChat);
+  dom.window.fetch = fetch;
+  for (const file of ['message-view.js','tool-view.js','app.js']) dom.window.eval(fs.readFileSync(path.join(assets,file),'utf8'));
+  return dom.window;
+}
+
+async function until(predicate) {
+  for (let i=0;i<220;i++) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve,10));
+  }
+  assert.fail('Expected UI state did not appear');
+}
+
+const list = () => Response.json({ok:true,chats:[{id:chatId,title:'历史对话'}]});
+
+test('refresh recovers a temporary load failure and restores the current chat', async () => {
+  let attempts=0;
+  const window = start(async url => {
+    if (url === 'api/chats.php') {
+      if (++attempts===1) throw new TypeError('Load failed');
+      if (attempts===2) return new Response('<html>Proxy temporarily unavailable</html>',{status:503});
+      return list();
+    }
+    assert.equal(url,'api/messages.php?chat_id='+chatId);
+    return Response.json({ok:true,messages:[{role:'user',content:'重新加载后仍在同一对话'}]});
+  }, chatId);
+  try {
+    await until(() => window.document.querySelector('#conversation-inner').textContent.includes('重新加载后仍在同一对话'));
+    assert.equal(attempts,3);
+    assert.equal(window.document.querySelector('.chat-entry.active button').textContent,'历史对话');
+  } finally { window.close(); }
+});
+
+test('persistent boot failure offers an in-place retry', async () => {
+  let available=false;
+  const window = start(async () => available ? list() : new Response(null,{status:503}));
+  try {
+    await until(() => !!window.document.querySelector('#chat-list button'));
+    const retry = window.document.querySelector('#chat-list button');
+    assert.match(retry.textContent,/重试/);
+    available=true;
+    retry.click();
+    await until(() => !!window.document.querySelector('.chat-switch'));
+    assert.equal(window.document.querySelector('.chat-switch').textContent,'历史对话');
+  } finally { window.close(); }
+});
+
+test('a failed message load keeps its chat selected and can be retried', async () => {
+  let available=false;
+  const window = start(async url => {
+    if (url === 'api/chats.php') return list();
+    return available ? Response.json({ok:true,messages:[{role:'user',content:'聊天记录已恢复'}]}) : new Response(null,{status:504});
+  }, chatId);
+  try {
+    await until(() => !!window.document.querySelector('#conversation-inner .history-retry button'));
+    assert.ok(window.document.querySelector('.chat-entry.active'));
+    available=true;
+    window.document.querySelector('#conversation-inner .history-retry button').click();
+    await until(() => window.document.querySelector('#conversation-inner').textContent.includes('聊天记录已恢复'));
+  } finally { window.close(); }
+});
