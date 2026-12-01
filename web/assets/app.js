@@ -164,14 +164,34 @@ function initializeChat() {
       else sessionStorage.removeItem(activeChatKey);
     } catch { /* Sessions remain usable when browser storage is disabled. */ }
   }
-  const savedModel = localStorage.getItem('private-ai-model-v2'+preferenceSuffix);
-  const activeModel = boot.models.includes(savedModel) ? savedModel : boot.default_model;
-  for (const model of boot.models) {
-    const option = document.createElement('option'); option.value = model; option.textContent = model;
-    el.model.append(option);
+  const modelKey = 'private-ai-model-v2'+preferenceSuffix;
+  function setModels(models) {
+    const preferred = localStorage.getItem(modelKey) || el.model.value;
+    const options = models.map(model => {
+      const option = document.createElement('option');
+      option.value = option.textContent = model;
+      return option;
+    });
+    el.model.replaceChildren(...options);
+    el.model.value = [preferred, boot.default_model, models[0]].find(model=>models.includes(model)) || '';
   }
-  el.model.value = activeModel;
-  el.model.addEventListener('change', () => localStorage.setItem('private-ai-model-v2'+preferenceSuffix, el.model.value));
+  setModels(boot.models);
+  el.model.addEventListener('change', () => localStorage.setItem(modelKey, el.model.value));
+  let modelLoad = 0;
+  async function loadModels() {
+    const token = ++modelLoad;
+    if (!state.apiConfigured) {setModels(boot.models);return;}
+    try {
+      const result = await request('account.php?models=1');
+      if (token !== modelLoad) return;
+      if (Array.isArray(result.models) && result.models.length && result.models.every(model=>typeof model==='string')) {
+        setModels(result.models);
+        el.model.title = result.source==='relay' ? '当前 API 线路的模型' : result.source==='cache' ? '当前线路上次获取的模型' : '服务器预设模型';
+      }
+    } catch {
+      if (token === modelLoad) {setModels(boot.models);el.model.title='暂时无法获取线路模型，已显示服务器预设模型';}
+    }
+  }
   if (el.reasoning) {
     const labels = {none:'关闭',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'极高'};
     const efforts = boot.reasoning_efforts || [];
@@ -194,7 +214,7 @@ function initializeChat() {
     toastTimer = setTimeout(() => el.toast.classList.remove('show'), 4300);
   }
   const accountView=el.account&&window.AccountView ? window.AccountView.mount({
-    button:el.account,request,onSettings:settings=>{state.apiConfigured=!!settings.api_base_url&&!!settings.has_api_key;},
+    button:el.account,request,onSettings:settings=>{state.apiConfigured=!!settings.api_base_url&&!!settings.has_api_key;setModels(boot.models);loadModels();},
     onProfile:()=>location.reload(),
   }) : null;
   async function refreshFileHistory(file=null){
@@ -210,6 +230,7 @@ function initializeChat() {
     }
     renderPending();
   }
+  if (boot.user?.id) loadModels();
   const storageButton=document.getElementById('storage-button');
   if(storageButton&&window.StorageView)window.StorageView.mount({button:storageButton,request,onChange:refreshFileHistory,isBusy:()=>state.uploading,currentChat:()=>state.chatId,toast});
   function setBusy() {
@@ -534,6 +555,9 @@ function initializeChat() {
       window.ToolView.appendFiles(generated,msg.artifacts);body.append(generated);
       if(msg.streaming)artifactNode=generated;
       row.append(body);el.messages.append(row);
+      if (msg.role==='user' && msg.tool_steps?.length) {
+        el.messages.append(window.ToolView.history(msg.tool_steps));
+      }
       if(msg.role==='user'&&(msg.context_compressed||msg.context_status)) {
         const notice=createContextNotice(msg.context_status||'done');
         if(msg.context_status)notice.dataset.pendingContext='true';
@@ -726,6 +750,11 @@ function initializeChat() {
         if (event.kind==='delta' && typeof event.data.text==='string') showStreamDelta(job,event.data.text);
         else if (event.kind==='context') showStreamContext(job,event.data);
         else if (event.kind==='tool') showStreamTool(job,event.data);
+        else if (event.kind==='progress') {
+          const phases = {connecting:'正在等待模型响应…',thinking:'模型正在推理…',preparing_tool:'模型正在准备工具调用…',replying:'模型正在输出回答…'};
+          job.toolLabel = Object.hasOwn(phases,event.data.phase) ? phases[event.data.phase] : '';
+          if (state.chatId===chatId) setBusy();
+        }
       }
       if (batch.events.length>=100) continue;
       if (!activeJob(remote)) break;

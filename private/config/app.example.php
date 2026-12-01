@@ -15,5 +15,7 @@ return [
     'max_context_chars' => 100000,
     'context_message_limit' => 18,
     'context_image_message_limit' => 6,
-    'api_timeout_seconds' => 120,
+    'api_first_progress_seconds' => 180,
+    'api_idle_timeout_seconds' => 120,
+    'api_timeout_seconds' => 120, // Hard cap per context summary request.
 ];

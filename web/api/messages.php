@@ -8,7 +8,9 @@ require dirname(__DIR__, 2) . '/private/deploy/bootstrap.php';
     if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         $id = (string) ($_GET['chat_id'] ?? '');
         $messages = $repo->messageList($id);
+        $toolHistory = (new \App\GenerationJobs())->toolHistory($id);
         foreach ($messages as &$msg) {
+            if (isset($toolHistory[$msg['id']])) $msg['tool_steps'] = $toolHistory[$msg['id']];
             foreach ($msg['attachments'] as &$file) unset($file['saved_name'], $file['extracted_text']);
             unset($file);
         }

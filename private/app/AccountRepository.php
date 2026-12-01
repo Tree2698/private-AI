@@ -82,7 +82,10 @@ final class AccountRepository
         if (!$row || $row['api_base_url']==='' || $row['api_key_ciphertext']==='') throw new ApiException('请先在账号设置中填写 API 线路和 Key。',422);
         $key=CredentialCipher::decrypt($userId,(string)$row['api_key_ciphertext']);
         if ($key==='' || strlen($key)>4096 || preg_match('/[^\x21-\x7e]/',$key)) throw new ApiException('保存的 API Key 无效，请重新设置。',422);
-        return ['api_base_url'=>ApiEndpoint::normalize((string)$row['api_base_url']), 'api_key'=>$key];
+        return [
+            'api_base_url'=>ApiEndpoint::normalize((string)$row['api_base_url']), 'api_key'=>$key,
+            'model_catalog_revision'=>hash('sha256', $row['api_base_url']."\0".$row['api_key_ciphertext']),
+        ];
     }
 
     public function saveSettings(string $userId, string $base, string $key, bool $clear): array

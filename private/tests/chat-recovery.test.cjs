@@ -102,3 +102,27 @@ test('a new tab restores a running job and later reads its stored reply', async 
     assert.equal(second.document.querySelector('.chat-running'),null);
   } finally {second.close();}
 });
+
+test('chat shows account models and saved tool activity after reopening', async () => {
+  const window = start(async (url, options) => {
+    assert.equal(options.headers['X-Account-Id'], accountId);
+    if (url === 'api/account.php?models=1') return Response.json({ok:true,source:'relay',models:['provider/one','provider/two']});
+    if (url === 'api/chats.php') return list();
+    return Response.json({ok:true,messages:[
+      {role:'user',content:'read a file',tool_steps:[{id:'call_1',name:'read_file',status:'done'}]},
+      {role:'assistant',content:'done'},
+    ]});
+  }, chatId);
+  try {
+    const doc = window.document;
+    const select = doc.getElementById('model-select');
+    await until(()=>select.options.length===2 && doc.querySelector('.tool-history'));
+    assert.deepEqual([...select.options].map(option=>option.value),['provider/one','provider/two']);
+    select.value='provider/two';select.dispatchEvent(new window.Event('change'));
+    assert.equal(window.localStorage.getItem('private-ai-model-v2-'+accountId),'provider/two');
+    const details = doc.querySelector('.tool-history');
+    details.querySelector('summary').click();
+    assert.equal(details.open,true);
+    assert.match(details.textContent,/read_file.*完成/);
+  } finally {window.close();}
+});

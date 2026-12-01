@@ -70,6 +70,11 @@ final class Db
                 through_message_id INTEGER NOT NULL, created_at INTEGER NOT NULL,
                 UNIQUE(chat_id,trigger_message_id)
             )");
+            $db->exec("CREATE TABLE IF NOT EXISTS account_model_catalog (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                revision TEXT NOT NULL, models_json TEXT NOT NULL, checked_at INTEGER NOT NULL,
+                PRIMARY KEY(user_id,revision)
+            )");
             $db->exec("CREATE TABLE IF NOT EXISTS generation_jobs (
                 request_id TEXT PRIMARY KEY,
                 chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,

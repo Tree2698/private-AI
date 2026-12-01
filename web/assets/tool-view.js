@@ -23,14 +23,24 @@
     container.classList.add('tool-progress');container.setAttribute('aria-live','polite');
     const steps=new Map();
     return {update(event){
-      if(!event||typeof event.id!=='string'||!(/^[a-zA-Z0-9_-]{1,128}$/).test(event.id)||!['running','done','error'].includes(event.status))return;
+      if(!event||typeof event.id!=='string'||!(/^[a-zA-Z0-9_-]{1,128}$/).test(event.id)||!['running','done','error','interrupted'].includes(event.status))return;
       let step=steps.get(event.id);
       if(!step){if(steps.size>=16)return;step=document.createElement('div');step.className='tool-step';steps.set(event.id,step);container.append(step);}
       step.dataset.status=event.status;
-      const state=event.status==='running'?'处理中':event.status==='error'?'未完成':'完成';
-      step.textContent=(event.status==='done'?'✓ ':event.status==='error'?'! ':'◌ ')+(labels[event.name]||'工具')+' · '+state;
+      const state=event.status==='running'?'处理中':event.status==='error'?'失败':event.status==='interrupted'?'未完成':'完成';
+      step.textContent=(event.status==='done'?'✓ ':event.status==='error'?'! ':'◌ ')+(Object.hasOwn(labels,event.name)?labels[event.name]+' ('+event.name+')':'工具')+' · '+state;
       if(event.status==='error'&&typeof event.message==='string')step.title=event.message.slice(0,200);
     }};
   }
-  window.ToolView={appendFiles,progress};
+  function history(events) {
+    const details=document.createElement('details');details.className='tool-history';
+    const summary=document.createElement('summary');summary.textContent='工具调用 · '+events.length+' 项';
+    const list=document.createElement('div');
+    const view=progress(list);
+    list.removeAttribute('aria-live');
+    for (const event of events) view.update(event);
+    details.append(summary,list);
+    return details;
+  }
+  window.ToolView={appendFiles,progress,history};
 })();

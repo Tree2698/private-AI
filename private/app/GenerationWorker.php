@@ -58,7 +58,7 @@ final class GenerationWorker
                                 $emit('delta', ['text'=>$delta]);
                             },
                             static fn(array $event) => $emit('tool', $event),
-                            $shouldStop, $job['reasoning_effort'], $onContext, $message
+                            $shouldStop, $job['reasoning_effort'], $onContext, $message, static fn(string $phase) => $emit('progress', ['phase'=>$phase])
                         );
                         $status = $stopped ? 'stopped' : 'completed';
                     }

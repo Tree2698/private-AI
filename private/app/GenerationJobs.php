@@ -48,7 +48,7 @@ final class GenerationJobs
                 WHERE c.user_id=? AND j.status IN ('queued','running')", [$owner])->fetchColumn();
             if ((int) $count >= 2) throw new ApiException('已有两个任务在排队或生成。', 409);
             $prepared = ChatSubmission::prepareInput($input, $repo, insideTransaction: true);
-            $this->query('DELETE FROM generation_events WHERE request_id IN (SELECT request_id FROM generation_jobs WHERE chat_id=?)', [$chat]);
+            $this->query("DELETE FROM generation_events WHERE kind<>'tool' AND request_id IN (SELECT request_id FROM generation_jobs WHERE chat_id=?)", [$chat]);
             $this->query("INSERT INTO generation_jobs (request_id,chat_id,message_id,model,reasoning_effort,status)
                 VALUES (?,?,?,?,?,'queued')", [$id, $chat, $prepared['message_id'], $prepared['model'], $prepared['reasoning_effort']]);
             return self::publicJob($this->query('SELECT * FROM generation_jobs WHERE request_id=?', [$id])->fetch());
@@ -96,6 +96,24 @@ final class GenerationJobs
             $events[] = ['seq'=>(int) $row['seq'], 'kind'=>$row['kind'], 'data'=>json_decode($row['payload'], true, 512, JSON_THROW_ON_ERROR)];
         }
         return ['job'=>self::publicJob($job), 'events'=>$events];
+    }
+
+    public function toolHistory(string $chat): array
+    {
+        (new ChatRepository())->ensure($chat);
+        $rows = $this->query("SELECT j.message_id,j.status,e.payload FROM generation_jobs j
+            JOIN generation_events e ON e.request_id=j.request_id AND e.kind='tool'
+            WHERE j.chat_id=? ORDER BY j.message_id,e.seq", [$chat]);
+        $history = [];
+        foreach ($rows as $row) {
+            $event = json_decode($row['payload'], true);
+            if (!is_string($event['id'] ?? null) || !is_string($event['name'] ?? null)) continue;
+            $status = $event['status'] ?? '';
+            if (!in_array($status, ['running','done','error'], true)) continue;
+            if ($status === 'running' && $row['status'] !== 'running') $status = 'interrupted';
+            $history[$row['message_id']][$event['id']] = ['id'=>$event['id'],'name'=>$event['name'],'status'=>$status];
+        }
+        return array_map('array_values', $history);
     }
 
     public function stop(string $chat, string $id): void

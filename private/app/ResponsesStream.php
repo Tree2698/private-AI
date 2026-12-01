@@ -18,9 +18,11 @@ final class ResponsesStream
         $this->onDelta=\Closure::fromCallable($onDelta);
     }
     public function content(): string { return $this->answer; }
-    public function event(string $event,string $data): void
+    public function completed(): bool { return $this->completed; }
+
+    public function event(string $event,string $data): ?string
     {
-        if($data==='[DONE]')return;
+        if($data==='[DONE]')return null;
         $json=json_decode($data,true);
         if(!is_array($json))throw new ApiException('中转站返回了无效的流式 JSON 数据。',502);
         $type=is_string($json['type']??null)?$json['type']:$event;
@@ -31,20 +33,26 @@ final class ResponsesStream
             if($this->secret!=='')$message=str_replace($this->secret,'[已隐藏]',$message);
             throw new ApiException('中转站错误：'.mb_substr($message,0,240),502);
         }
-        if($this->completed)return;
+        if($this->completed)return null;
+        if (in_array($type, ['response.reasoning_summary_text.delta','response.reasoning_text.delta'], true)) {
+            return is_string($json['delta'] ?? null) && $json['delta'] !== '' ? 'thinking' : null;
+        }
+        if ($type === 'response.function_call_arguments.delta') {
+            return is_string($json['delta'] ?? null) && $json['delta'] !== '' ? 'preparing_tool' : null;
+        }
         if($type==='response.output_text.delta'||$type==='response.refusal.delta') {
             $delta=$json['delta']??null;
             if(!is_string($delta))throw new ApiException('中转站返回的正文格式无效。',502);
             $part=(string)($json['item_id']??($json['output_index']??0)).':'.(string)($json['content_index']??0);
             $this->textParts[$part]=($this->textParts[$part]??'').$delta;
-            if($delta!==''){$this->answer.=$delta;($this->onDelta)($delta);}
+            if($delta!==''){$this->answer.=$delta;($this->onDelta)($delta);return 'replying';}
         } elseif($type==='response.output_text.done'||$type==='response.refusal.done') {
             $text=$type==='response.output_text.done'?($json['text']??null):($json['refusal']??null);
             if(!is_string($text))throw new ApiException('中转站返回的正文格式无效。',502);
             $part=(string)($json['item_id']??($json['output_index']??0)).':'.(string)($json['content_index']??0);
             if(!array_key_exists($part,$this->textParts)) {
                 $this->textParts[$part]=$text;
-                if($text!==''){$this->answer.=$text;($this->onDelta)($text);}
+                if($text!==''){$this->answer.=$text;($this->onDelta)($text);return 'replying';}
             } elseif($this->textParts[$part]!==$text)throw new ApiException('中转站返回的流式正文不完整。',502);
         } elseif($type==='response.output_item.added') {
             $index=$json['output_index']??null;$item=$json['item']??null;
@@ -62,6 +70,7 @@ final class ResponsesStream
             if(!is_array($response)||($response['status']??'')!=='completed')throw new ApiException('中转站未完成生成。',502);
             $this->completed=true;$this->output=is_array($response['output']??null)?$response['output']:[];
         }
+        return null;
     }
     public function finish(): array
     {
@@ -94,7 +103,7 @@ final class ResponsesStream
             foreach($items as $item)if(($item['type']??'')==='message') {
                 foreach(($item['content']??[]) as $part) {
                     $text=($part['type']??'')==='output_text'?($part['text']??''):(($part['type']??'')==='refusal'?($part['refusal']??''):'');
-                    if(is_string($text)&&$text!==''){$this->answer.=$text;($this->onDelta)($text);}
+                    if(is_string($text)&&$text!==''){$this->answer.=$text;($this->onDelta)($text);return 'replying';}
                 }
             }
         }

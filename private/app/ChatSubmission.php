@@ -29,8 +29,11 @@ final class ChatSubmission
         }
         if ($text === '' && !$ids) throw new ApiException('请输入问题，或添加一个附件。');
         if (mb_strlen($text) > 8000) throw new ApiException('单条消息请控制在 8000 字以内。');
-        if (!in_array($model, Config::get('models', []), true)) throw new ApiException('选中的模型不在服务器允许列表中。');
-        (new AccountRepository())->credentials(Auth::userId());
+        $owner = Auth::userId();
+        $credentials = (new AccountRepository())->credentials($owner);
+        if (!ModelCatalog::allows($owner, $credentials['model_catalog_revision'], $model)) {
+            throw new ApiException('选中的模型不在当前账号的模型列表中，请刷新后重新选择。', 422);
+        }
         $reasoningEffort = ReasoningEffort::resolve($data['reasoning_effort'] ?? null);
         if($requestId!==null)StreamCancellation::validateId($requestId);
         $db=Db::conn();if(!$insideTransaction)$db->exec('BEGIN IMMEDIATE');$registered=false;

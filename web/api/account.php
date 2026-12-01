@@ -7,6 +7,10 @@ require dirname(__DIR__, 2) . '/private/deploy/bootstrap.php';
     $user=\App\Auth::user();
     $repo=new \App\AccountRepository();
     if (($_SERVER['REQUEST_METHOD']??'')==='GET') {
+        if (($_GET['models'] ?? '') === '1') {
+            if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
+            \App\Http::json(['ok'=>true] + \App\ModelCatalog::discover($user['id']));
+        }
         \App\Http::json(['ok'=>true,'user'=>$user,'settings'=>$repo->settings($user['id'])]);
     }
     \App\Http::requireMethod('POST');

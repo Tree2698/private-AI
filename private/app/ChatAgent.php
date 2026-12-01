@@ -7,7 +7,7 @@ final class ChatAgent
 {
     public function __construct(private readonly string $chatId,private readonly string $requestId,private readonly RelayClient $relay = new RelayClient()) {}
 
-    public function run(string $model,array $messages,callable $onDelta,callable $onTool,\Closure $shouldStop,?string $reasoningEffort,?callable $onContext=null,?int $triggerMessageId=null): bool
+    public function run(string $model,array $messages,callable $onDelta,callable $onTool,\Closure $shouldStop,?string $reasoningEffort,?callable $onContext=null,?int $triggerMessageId=null,?callable $onProgress=null): bool
     {
         $started=microtime(true);$calls=0;$hasText=false;
         $toolsEnabled=Config::get('tools_enabled',false);
@@ -42,7 +42,7 @@ final class ChatAgent
             $archiveNotice=$archive['notice'];
             $onTool(array_replace($event,['status'=>'done']));
         }
-        if (!$toolsEnabled && !$files) return $this->relay->stream($model,$messages,$onDelta,$shouldStop,$reasoningEffort);
+        if (!$toolsEnabled && !$files) return $this->relay->stream($model,$messages,$onDelta,$shouldStop,$reasoningEffort,$onProgress);
         for($round=0;$round<8;$round++){
             if($shouldStop())return true;
             if($liveContext!==null) {
@@ -50,12 +50,11 @@ final class ChatAgent
                 if($fit['stopped'])return true;
                 $messages=$fit['messages'];
             }
-            $remaining=240-(int)(microtime(true)-$started);
-            if($remaining<=0)throw new ApiException('本轮处理达到 240 秒上限，请拆分任务后继续。',504);
+
             $first=true;
             $turn=$this->relay->streamTurn($model,$messages,static function(string $s)use($onDelta,&$hasText,&$first):void{
                 if($first&&$hasText)$onDelta("\n\n");$first=false;$hasText=true;$onDelta($s);
-            },$shouldStop,$reasoningEffort,$toolsEnabled?ToolBroker::definitions():[],$remaining);
+            },$shouldStop,$reasoningEffort,$toolsEnabled?ToolBroker::definitions():[],onProgress:$onProgress);
             if($turn['stopped']||$shouldStop())return true;
             if(!$turn['tool_calls']){
                 if($archiveNotice!=='')$onDelta("\n\n压缩包读取说明：".$archiveNotice);
@@ -68,7 +67,7 @@ final class ChatAgent
             $visual = [];
             foreach($turn['tool_calls'] as $call){
                 if($shouldStop())return true;
-                if(++$calls>16||microtime(true)-$started>=240)throw new ApiException('本轮工具调用达到安全上限，请拆分任务后继续。',429);
+                if(++$calls>16)throw new ApiException('本轮工具调用达到安全上限，请拆分任务后继续。',429);
                 $name=$call['function']['name'];$event=['id'=>$call['id'],'name'=>$name,'status'=>'running'];
                 $onTool($event);
                 if($shouldStop())return true;
