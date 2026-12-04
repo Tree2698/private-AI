@@ -61,7 +61,12 @@ final class RagSearch
         if ($database === '') throw new ApiException('文件索引需要本地持久数据库。', 503);
         self::installSchema($db);
         $files = $this->sources($db, $owner, $fileId);
-        if (!$files && $fileId !== null) throw new ApiException('文件不可用或不属于当前对话。', 404);
+        if ($fileId !== null) {
+            if (!$files) throw new ApiException('文件不可用或不属于当前对话。', 404);
+            if (str_starts_with($files[0]['mime'], 'image/')) {
+                throw new ApiException('图片不支持文字检索，请使用已提供的图像或调用 view_images 查看原图。', 422);
+            }
+        }
 
         $updates = [];
         $stamps = [];
@@ -125,12 +130,13 @@ final class RagSearch
             SELECT a.id,a.chat_id,a.filename,NULL AS saved_name,a.mime,a.size_bytes,a.created_at,'artifact' AS source
             FROM artifacts a JOIN chats c ON c.id=a.chat_id
             WHERE c.id=? AND c.user_id=?
-        ) f LEFT JOIN rag_documents d ON d.file_id=f.id AND d.chat_id=f.chat_id
-        WHERE f.mime NOT LIKE 'image/%'";
+        ) f LEFT JOIN rag_documents d ON d.file_id=f.id AND d.chat_id=f.chat_id";
         $args = [$this->chatId, $owner, $this->chatId, $owner];
         if ($fileId !== null) {
-            $sql .= ' AND f.id=?';
+            $sql .= ' WHERE f.id=?';
             $args[] = $fileId;
+        } else {
+            $sql .= " WHERE f.mime NOT LIKE 'image/%'";
         }
         $stmt = $db->prepare($sql . ' ORDER BY f.created_at DESC,f.id LIMIT ' . self::MAX_FILES);
         $stmt->execute($args);

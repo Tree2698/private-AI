@@ -751,7 +751,7 @@ function initializeChat() {
         else if (event.kind==='context') showStreamContext(job,event.data);
         else if (event.kind==='tool') showStreamTool(job,event.data);
         else if (event.kind==='progress') {
-          const phases = {connecting:'正在等待模型响应…',thinking:'模型正在推理…',preparing_tool:'模型正在准备工具调用…',replying:'模型正在输出回答…'};
+          const phases = {connecting:'正在等待模型响应…',continuing:'工具已返回，正在等待模型继续…',thinking:'模型正在推理…',preparing_tool:'模型正在准备工具调用…',replying:'模型正在输出回答…'};
           job.toolLabel = Object.hasOwn(phases,event.data.phase) ? phases[event.data.phase] : '';
           if (state.chatId===chatId) setBusy();
         }

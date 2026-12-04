@@ -31,7 +31,16 @@ try {
     $artifact = (new \App\ArtifactRepository())->create($chat, str_repeat('c',32), '园艺备忘录.txt', 'text/plain',
         static fn($path)=>file_put_contents($path, '育苗箱应该摆在通风的位置，扦插苗在一周后浇水。'));
     $tools = new \App\ToolBroker($chat,str_repeat('c',32),static fn()=>false);
+    $imageId = bin2hex(random_bytes(16));
+    $db->prepare('INSERT INTO attachments(id,chat_id,message_id,filename,saved_name,mime,size_bytes,extracted_text,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?)')->execute([$imageId,$chat,$message,'image.png',$imageId.'.png','image/png',24,'',time()]);
     $query = '商务旅行期间订酒店的费用限额是多少？';
+    try {
+        $tools->execute('search_files', ['query'=>$query, 'file_id'=>$imageId]);
+        throw new RuntimeException('A known image must be directed to the visual tool');
+    } catch (\App\ApiException $e) {
+        check($e->httpStatus===422 && str_contains($e->getMessage(),'view_images'), 'Own image ID resolves to guidance for the visual tool');
+    }
     $args = ['query'=>$query,'top_k'=>4];
     $start = microtime(true);
     $result = $tools->execute('search_files', $args);
@@ -82,6 +91,12 @@ try {
     $alien = new \App\ToolBroker($other,str_repeat('e',32),static fn()=>false);
     try { $alien->execute('search_files', $args + ['file_id'=>$id]); throw new RuntimeException('Cross-owner retrieval allowed'); }
     catch (\App\ApiException $e) { check($e->httpStatus===404,'Cross-account file ID is denied'); }
+    try {
+        $alien->execute('search_files', $args + ['file_id'=>$imageId]);
+        throw new RuntimeException('Cross-owner image ID disclosed');
+    } catch (\App\ApiException $e) {
+        check($e->httpStatus===404,'Cross-account image ID is denied');
+    }
     check($alien->execute('search_files', $args)['hits'] === [], 'Search cannot leak another conversation’s index');
     $otherRepo->delete($other); $other = null;
     $_SESSION = $owner;

@@ -14,13 +14,15 @@ try {
     $ready=false;for($i=0;$i<100;$i++){if($c=@stream_socket_client('tcp://'.$address,$e,$err,.1)){fclose($c);$ready=true;break;}usleep(50000);}
     if(!$ready)throw new RuntimeException('Synthetic relay did not start');
     $route=static fn(string $base):array=>['base'=>'http://'.$address.'/v1','resolve'=>[]];
-    $relay=new \App\RelayClient(null,$route);$answer='';$events=[];
+    $relay=new \App\RelayClient(null,$route);$answer='';$events=[];$phases=[];
     $stopped=(new \App\ChatAgent($chat,str_repeat('f',32),$relay))->run('test-model',
         [['role'=>'system','content'=>'Fixture system'],['role'=>'user','content'=>'TEST_TOOL']],
         static function($delta)use(&$answer):void{$answer.=$delta;},
         static function($event)use(&$events):void{$events[]=$event;},
-        static fn():bool=>false,'low'
+        static fn():bool=>false,'low',
+        onProgress:static function(string $phase)use(&$phases):void{$phases[]=$phase;}
     );
+    if(!in_array('continuing',$phases,true)||($phases[0]??null)!=='connecting')throw new RuntimeException('Progress must distinguish the first turn from continuation after tools');
     if($stopped||$answer!=='文件已生成')throw new RuntimeException('Responses tool loop must finish with streamed text');
     if(array_column($events,'status')!==['running','done']||empty($events[1]['file']['id']))throw new RuntimeException('Local tool must execute exactly once and produce a file');
     $id=$events[1]['file']['id'];$artifact=(new \App\ArtifactRepository())->get($id);

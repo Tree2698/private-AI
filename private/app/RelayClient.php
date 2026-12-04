@@ -145,7 +145,9 @@ final class RelayClient
         if($handler->completed()) return $handler->finish();
         if($idle) {
             $seconds = $phase === null ? $firstWait : $idleWait;
-            throw new ApiException('模型连续 '.$seconds.' 秒没有有效进展，已停止等待。已生成的正文会保留。',504);
+            $message = $phase === null ? '中转站在 '.$seconds.' 秒内没有返回有效模型输出' : '模型连续 '.$seconds.' 秒没有有效进展';
+            $saved = $handler->content() !== '' ? '已生成的正文会保留。' : '';
+            throw new ApiException($message.'，已停止等待。'.$saved.'可以降低思考强度后重试。',504);
         }
         if($ok===false)throw new ApiException('中转站流式连接中断：'.mb_substr($this->redact($error),0,180),502);
         if($status<200||$status>=300)throw $this->upstreamError($status,$errorBody);

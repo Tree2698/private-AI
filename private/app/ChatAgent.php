@@ -52,9 +52,13 @@ final class ChatAgent
             }
 
             $first=true;
+            $reportProgress = $onProgress;
+            if ($round > 0 && $onProgress !== null) {
+                $reportProgress = static fn(string $phase) => $onProgress($phase === 'connecting' ? 'continuing' : $phase);
+            }
             $turn=$this->relay->streamTurn($model,$messages,static function(string $s)use($onDelta,&$hasText,&$first):void{
                 if($first&&$hasText)$onDelta("\n\n");$first=false;$hasText=true;$onDelta($s);
-            },$shouldStop,$reasoningEffort,$toolsEnabled?ToolBroker::definitions():[],onProgress:$onProgress);
+            },$shouldStop,$reasoningEffort,$toolsEnabled?ToolBroker::definitions():[],onProgress:$reportProgress);
             if($turn['stopped']||$shouldStop())return true;
             if(!$turn['tool_calls']){
                 if($archiveNotice!=='')$onDelta("\n\n压缩包读取说明：".$archiveNotice);

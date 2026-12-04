@@ -41,7 +41,8 @@ try {
             if ($text !== 'answer' || $result['stopped'] || $phases !== ['connecting','thinking','replying']) throw new RuntimeException('Active stream did not finish cleanly');
             if ((hrtime(true)-$started)/1e9 > 3.5) throw new RuntimeException('Terminal event should finish the turn before transport closes');
         } catch (App\ApiException $e) {
-            if ($mode === 'active' || $e->httpStatus !== 504 || !str_contains($e->getMessage(),'没有有效进展')) throw $e;
+            $expected = $mode === 'heartbeat' ? '没有返回有效模型输出' : '没有有效进展';
+            if ($mode === 'active' || $e->httpStatus !== 504 || !str_contains($e->getMessage(),$expected)) throw $e;
             if ($mode === 'partial' && $text !== 'partial answer') throw new RuntimeException('Partial answer should be available for persistence');
         }
         // The fixture is a single-process server. Wait for the previous handler to release it.

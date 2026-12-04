@@ -103,7 +103,7 @@ final class ResponsesStream
             foreach($items as $item)if(($item['type']??'')==='message') {
                 foreach(($item['content']??[]) as $part) {
                     $text=($part['type']??'')==='output_text'?($part['text']??''):(($part['type']??'')==='refusal'?($part['refusal']??''):'');
-                    if(is_string($text)&&$text!==''){$this->answer.=$text;($this->onDelta)($text);return 'replying';}
+                    if(is_string($text)&&$text!==''){$this->answer.=$text;($this->onDelta)($text);}
                 }
             }
         }
